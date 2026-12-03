@@ -1,0 +1,488 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Pre-Market &amp; Opening Bias Log</title>
+  <style>
+    :root {
+      --bg: #070d16;
+      --card: #0e1726;
+      --card-2: #132033;
+      --text: #f5f7fa;
+      --muted: #a6b3c7;
+      --accent: #ff6a00;
+      --accent-hover: #ff8229;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --border: rgba(255, 255, 255, 0.11);
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.55;
+      padding: 24px 16px 64px;
+    }
+    .wrap { max-width: 980px; margin: 0 auto; }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 24px;
+      padding-bottom: 16px;
+      border-bottom: 1px solid var(--border);
+    }
+    h1 { font-size: 1.5rem; }
+    .sub { color: var(--muted); font-size: 0.9rem; }
+    .toolbar { display: flex; flex-wrap: wrap; gap: 10px; }
+    button, .file-btn {
+      background: var(--card-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      padding: 8px 14px;
+      border-radius: 8px;
+      font-size: 0.88rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button:hover, .file-btn:hover { border-color: var(--accent); }
+    .btn-primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+    }
+    .btn-primary:hover { background: var(--accent-hover); }
+
+    .banner {
+      background: linear-gradient(135deg, rgba(255, 106, 0, 0.14), rgba(14, 23, 38, 0.95));
+      border: 1px solid rgba(255, 106, 0, 0.4);
+      border-radius: 12px;
+      padding: 18px 20px;
+      margin-bottom: 24px;
+    }
+    .banner-top {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+    .pill {
+      display: inline-block;
+      font-size: 0.78rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--accent);
+    }
+    .morning-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 14px;
+      margin-top: 10px;
+    }
+    .morning-box {
+      background: rgba(7, 13, 22, 0.7);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px;
+    }
+    .morning-box strong { display: block; font-size: 0.82rem; color: var(--muted); margin-bottom: 4px; }
+
+    .grid-main {
+      display: grid;
+      grid-template-columns: 1.15fr 0.85fr;
+      gap: 22px;
+      align-items: start;
+    }
+    @media (max-width: 820px) { .grid-main { grid-template-columns: 1fr; } }
+
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 20px;
+      margin-bottom: 20px;
+    }
+    .card h2 { font-size: 1.12rem; margin-bottom: 14px; }
+    .row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    @media (max-width: 560px) { .row-2 { grid-template-columns: 1fr; } }
+    .field { margin-bottom: 12px; }
+    label { display: block; font-size: 0.84rem; color: var(--muted); margin-bottom: 5px; }
+    input, textarea, select {
+      width: 100%;
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 9px 11px;
+      font-family: inherit;
+      font-size: 0.92rem;
+    }
+    input:focus, textarea:focus, select:focus {
+      outline: none;
+      border-color: var(--accent);
+    }
+    textarea { min-height: 70px; resize: vertical; }
+
+    .rules-list { list-style: none; display: flex; flex-direction: column; gap: 10px; }
+    .rules-list li {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      font-size: 0.92rem;
+      color: var(--muted);
+    }
+    .rules-list input[type="checkbox"] {
+      width: auto;
+      margin-top: 4px;
+      accent-color: var(--accent);
+    }
+
+    .entry {
+      border: 1px solid var(--border);
+      background: var(--bg);
+      border-radius: 10px;
+      padding: 14px;
+      margin-bottom: 12px;
+    }
+    .entry-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 6px;
+    }
+    .entry-date { font-weight: 700; font-size: 0.95rem; }
+    .entry-meta { font-size: 0.86rem; color: var(--muted); }
+    .entry-actions { display: flex; gap: 8px; }
+    .entry-actions button { padding: 4px 10px; font-size: 0.78rem; }
+    .status-msg { font-size: 0.84rem; color: var(--ok); margin-left: 8px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div>
+        <span class="pill">Opening Bias Guardrail</span>
+        <h1>Pre-Market &amp; End-of-Day Log</h1>
+        <p class="sub">Write end-of-day notes; review before the open so first-candle noise doesn't flip your bias.</p>
+      </div>
+      <div class="toolbar">
+        <button type="button" id="btn-new">+ New Entry</button>
+        <button type="button" id="btn-export">Export JSON</button>
+        <label class="file-btn" for="import-file">Import JSON</label>
+        <input type="file" id="import-file" accept="application/json" style="display:none;" />
+      </div>
+    </header>
+
+    <section class="banner" id="morning-brief">
+      <div class="banner-top">
+        <span class="pill">Pre-Market Check (Read Before Trading)</span>
+        <span class="sub" id="brief-date">No saved entries yet</span>
+      </div>
+      <div id="brief-content">
+        <p class="sub">Add an end-of-day entry below—your latest thesis, trap zones, and invalidation will appear here automatically for the next session.</p>
+      </div>
+    </section>
+
+    <div class="grid-main">
+      <div>
+        <form class="card" id="log-form">
+          <h2 id="form-title">Add / Edit Session Log</h2>
+          <input type="hidden" id="entry-id" />
+          <div class="row-2">
+            <div class="field">
+              <label for="session-date">Session Date</label>
+              <input type="date" id="session-date" required />
+            </div>
+            <div class="field">
+              <label for="instrument">Index / Strike Watch</label>
+              <input type="text" id="instrument" placeholder="e.g., 83500 PE / Nifty / Bank Nifty" />
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="thesis">End-of-Day Thesis (What do I expect next session?)</label>
+            <textarea id="thesis" placeholder="e.g., Watching downside continuation / 83500 PE if resistance holds..." required></textarea>
+          </div>
+
+          <div class="row-2">
+            <div class="field">
+              <label for="trap-up">Upside / Buyer Trap Zone</label>
+              <input type="text" id="trap-up" placeholder="Level / strike where CE buyers may get trapped" />
+            </div>
+            <div class="field">
+              <label for="trap-down">Downside / Seller Trap Zone</label>
+              <input type="text" id="trap-down" placeholder="Level / strike where PE buyers may get trapped" />
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="invalidation">What Genuinely Invalidates My Bias? (Not just a green/red open)</label>
+            <input type="text" id="invalidation" placeholder="e.g., Sustained acceptance above X or breakdown below Y" />
+          </div>
+
+          <div class="row-2">
+            <div class="field">
+              <label for="bias-check">Did I Chase the Open or Follow Thesis?</label>
+              <select id="bias-check">
+                <option value="Planned / Not yet traded">Planned / Not yet traded</option>
+                <option value="Followed pre-market thesis">Followed pre-market thesis</option>
+                <option value="Chased opening move / flipped bias">Chased opening move / flipped bias</option>
+                <option value="Sat out cleanly">Sat out cleanly</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="lesson">End-of-Day Lesson / Note</label>
+              <input type="text" id="lesson" placeholder="One takeaway for tomorrow..." />
+            </div>
+          </div>
+
+          <div style="display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin-top:6px;">
+            <button type="submit" class="btn-primary">Save Entry</button>
+            <button type="button" id="btn-clear">Clear Form</button>
+            <span class="status-msg" id="save-status"></span>
+          </div>
+        </form>
+      </div>
+
+      <div>
+        <div class="card">
+          <h2>5-Minute Opening Rule</h2>
+          <ul class="rules-list">
+            <li><input type="checkbox" class="rule-cb" /><span>Let opening spike, spreads, and early liquidity sweep settle before acting.</span></li>
+            <li><input type="checkbox" class="rule-cb" /><span>If it opens green and I want CE: check if it's real acceptance or a buyer trap into my thesis.</span></li>
+            <li><input type="checkbox" class="rule-cb" /><span>If flipping against my pre-market bias: require a clear structural trigger—not "it opened fast."</span></li>
+            <li><input type="checkbox" class="rule-cb" /><span>Keep opening size controlled until structure proves itself.</span></li>
+          </ul>
+          <div style="margin-top:12px;">
+            <button type="button" id="btn-reset-rules">Reset Checkboxes</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>Saved Logs</h2>
+          <div id="entries-list"><p class="sub">No entries saved yet.</p></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const STORAGE_KEY = "tenaxa_opening_bias_logs_v1";
+
+    const els = {
+      form: document.getElementById("log-form"),
+      formTitle: document.getElementById("form-title"),
+      id: document.getElementById("entry-id"),
+      date: document.getElementById("session-date"),
+      instrument: document.getElementById("instrument"),
+      thesis: document.getElementById("thesis"),
+      trapUp: document.getElementById("trap-up"),
+      trapDown: document.getElementById("trap-down"),
+      invalidation: document.getElementById("invalidation"),
+      biasCheck: document.getElementById("bias-check"),
+      lesson: document.getElementById("lesson"),
+      entriesList: document.getElementById("entries-list"),
+      briefDate: document.getElementById("brief-date"),
+      briefContent: document.getElementById("brief-content"),
+      saveStatus: document.getElementById("save-status"),
+      btnNew: document.getElementById("btn-new"),
+      btnClear: document.getElementById("btn-clear"),
+      btnExport: document.getElementById("btn-export"),
+      importFile: document.getElementById("import-file"),
+      btnResetRules: document.getElementById("btn-reset-rules"),
+    };
+
+    function todayISO() {
+      return new Date().toISOString().slice(0, 10);
+    }
+
+    function loadEntries() {
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        return raw ? JSON.parse(raw) : [];
+      } catch {
+        return [];
+      }
+    }
+
+    function saveEntries(items) {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(items));
+    }
+
+    function escapeHtml(str) {
+      return String(str || "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    function resetForm() {
+      els.id.value = "";
+      els.date.value = todayISO();
+      els.instrument.value = "";
+      els.thesis.value = "";
+      els.trapUp.value = "";
+      els.trapDown.value = "";
+      els.invalidation.value = "";
+      els.biasCheck.value = "Planned / Not yet traded";
+      els.lesson.value = "";
+      els.formTitle.textContent = "Add / Edit Session Log";
+    }
+
+    function renderBrief(entries) {
+      if (!entries.length) {
+        els.briefDate.textContent = "No saved entries yet";
+        els.briefContent.innerHTML = '<p class="sub">Add an end-of-day entry below—your latest thesis, trap zones, and invalidation will appear here automatically for the next session.</p>';
+        return;
+      }
+      const latest = entries[0];
+      els.briefDate.textContent = `Latest Log: ${latest.date}${latest.instrument ? " • " + latest.instrument : ""}`;
+      els.briefContent.innerHTML = `
+        <div class="morning-grid">
+          <div class="morning-box">
+            <strong>Thesis</strong>
+            <div>${escapeHtml(latest.thesis) || "—"}</div>
+          </div>
+          <div class="morning-box">
+            <strong>Trap Zones (Up / Down)</strong>
+            <div>Up: ${escapeHtml(latest.trapUp) || "—"}<br/>Down: ${escapeHtml(latest.trapDown) || "—"}</div>
+          </div>
+          <div class="morning-box">
+            <strong>True Invalidation</strong>
+            <div>${escapeHtml(latest.invalidation) || "—"}</div>
+          </div>
+          <div class="morning-box">
+            <strong>Last Lesson</strong>
+            <div>${escapeHtml(latest.lesson) || "—"}</div>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderList(entries) {
+      if (!entries.length) {
+        els.entriesList.innerHTML = '<p class="sub">No entries saved yet.</p>';
+        return;
+      }
+      els.entriesList.innerHTML = entries.map((e) => `
+        <div class="entry">
+          <div class="entry-head">
+            <span class="entry-date">${escapeHtml(e.date)}${e.instrument ? " — " + escapeHtml(e.instrument) : ""}</span>
+            <div class="entry-actions">
+              <button type="button" data-edit="${e.id}">Edit</button>
+              <button type="button" data-del="${e.id}">Delete</button>
+            </div>
+          </div>
+          <div class="entry-meta"><strong>Thesis:</strong> ${escapeHtml(e.thesis)}</div>
+          ${e.invalidation ? `<div class="entry-meta"><strong>Invalidation:</strong> ${escapeHtml(e.invalidation)}</div>` : ""}
+          <div class="entry-meta"><strong>Check:</strong> ${escapeHtml(e.biasCheck)}${e.lesson ? " • " + escapeHtml(e.lesson) : ""}</div>
+        </div>
+      `).join("");
+    }
+
+    function refresh() {
+      const entries = loadEntries().sort((a, b) => (b.date || "").localeCompare(a.date || "") || (b.updatedAt || 0) - (a.updatedAt || 0));
+      renderBrief(entries);
+      renderList(entries);
+    }
+
+    els.form.addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      const entries = loadEntries();
+      const existingId = els.id.value;
+      const record = {
+        id: existingId || String(Date.now()),
+        date: els.date.value || todayISO(),
+        instrument: els.instrument.value.trim(),
+        thesis: els.thesis.value.trim(),
+        trapUp: els.trapUp.value.trim(),
+        trapDown: els.trapDown.value.trim(),
+        invalidation: els.invalidation.value.trim(),
+        biasCheck: els.biasCheck.value,
+        lesson: els.lesson.value.trim(),
+        updatedAt: Date.now(),
+      };
+      const next = existingId
+        ? entries.map((x) => (x.id === existingId ? record : x))
+        : [record, ...entries];
+      saveEntries(next);
+      refresh();
+      els.saveStatus.textContent = "Saved";
+      setTimeout(() => { els.saveStatus.textContent = ""; }, 2000);
+    });
+
+    els.entriesList.addEventListener("click", (ev) => {
+      const editId = ev.target.getAttribute("data-edit");
+      const delId = ev.target.getAttribute("data-del");
+      if (editId) {
+        const found = loadEntries().find((x) => x.id === editId);
+        if (!found) return;
+        els.id.value = found.id;
+        els.date.value = found.date;
+        els.instrument.value = found.instrument || "";
+        els.thesis.value = found.thesis || "";
+        els.trapUp.value = found.trapUp || "";
+        els.trapDown.value = found.trapDown || "";
+        els.invalidation.value = found.invalidation || "";
+        els.biasCheck.value = found.biasCheck || "Planned / Not yet traded";
+        els.lesson.value = found.lesson || "";
+        els.formTitle.textContent = `Editing ${found.date}`;
+        window.scrollTo({ top: 0, behavior: "smooth" });
+      } else if (delId) {
+        const next = loadEntries().filter((x) => x.id !== delId);
+        saveEntries(next);
+        refresh();
+      }
+    });
+
+    els.btnNew.addEventListener("click", () => {
+      resetForm();
+      els.thesis.focus();
+    });
+    els.btnClear.addEventListener("click", resetForm);
+
+    els.btnExport.addEventListener("click", () => {
+      const blob = new Blob([JSON.stringify(loadEntries(), null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `opening-bias-log-${todayISO()}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+    });
+
+    els.importFile.addEventListener("change", (ev) => {
+      const file = ev.target.files?.[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        try {
+          const parsed = JSON.parse(String(reader.result || "[]"));
+          if (!Array.isArray(parsed)) return;
+          saveEntries(parsed);
+          refresh();
+        } catch {
+          // Ignore invalid JSON files
+        }
+      };
+      reader.readAsText(file);
+      ev.target.value = "";
+    });
+
+    els.btnResetRules.addEventListener("click", () => {
+      document.querySelectorAll(".rule-cb").forEach((cb) => { cb.checked = false; });
+    });
+
+    resetForm();
+    refresh();
+  </script>
+</body>
+</html>
