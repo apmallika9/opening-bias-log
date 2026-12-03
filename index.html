@@ -14,7 +14,6 @@
       --accent: #ff6a00;
       --accent-hover: #ff8229;
       --ok: #22c55e;
-      --warn: #f59e0b;
       --border: rgba(255, 255, 255, 0.11);
     }
     * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -81,7 +80,7 @@
     }
     .morning-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
       gap: 14px;
       margin-top: 10px;
     }
@@ -158,7 +157,7 @@
       margin-bottom: 6px;
     }
     .entry-date { font-weight: 700; font-size: 0.95rem; }
-    .entry-meta { font-size: 0.86rem; color: var(--muted); }
+    .entry-meta { font-size: 0.86rem; color: var(--muted); margin-bottom: 3px; }
     .entry-actions { display: flex; gap: 8px; }
     .entry-actions button { padding: 4px 10px; font-size: 0.78rem; }
     .status-msg { font-size: 0.84rem; color: var(--ok); margin-left: 8px; }
@@ -170,7 +169,7 @@
       <div>
         <span class="pill">Opening Bias Guardrail</span>
         <h1>Pre-Market &amp; End-of-Day Log</h1>
-        <p class="sub">Write end-of-day notes; review before the open so first-candle noise doesn't flip your bias.</p>
+        <p class="sub">Log today's observation and next-session thesis; review before the open so first-candle noise doesn't flip your bias.</p>
       </div>
       <div class="toolbar">
         <button type="button" id="btn-new">+ New Entry</button>
@@ -186,7 +185,7 @@
         <span class="sub" id="brief-date">No saved entries yet</span>
       </div>
       <div id="brief-content">
-        <p class="sub">Add an end-of-day entry below—your latest thesis, trap zones, and invalidation will appear here automatically for the next session.</p>
+        <p class="sub">Add an entry below—your latest observation, thesis, trap zones, and invalidation will appear here automatically for the next session.</p>
       </div>
     </section>
 
@@ -207,8 +206,13 @@
           </div>
 
           <div class="field">
-            <label for="thesis">What do I expect next session?</label>
-            <textarea id="thesis" placeholder="e.g., Watching downside continuation / 83500 PE if resistance holds..." required></textarea>
+            <label for="observation">Today's Observation (What actually played out at open / intraday / wicks / traps?)</label>
+            <textarea id="observation" placeholder="e.g., Opened green, pulled into CE, reversed sharply while 83500 PE ran from 30 to 500+..."></textarea>
+          </div>
+
+          <div class="field">
+            <label for="thesis">What do I expect tomorrow?</label>
+            <textarea id="thesis" placeholder="e.g., Watching downside continuation / key resistance or support reaction..." required></textarea>
           </div>
 
           <div class="row-2">
@@ -282,6 +286,7 @@
       id: document.getElementById("entry-id"),
       date: document.getElementById("session-date"),
       instrument: document.getElementById("instrument"),
+      observation: document.getElementById("observation"),
       thesis: document.getElementById("thesis"),
       trapUp: document.getElementById("trap-up"),
       trapDown: document.getElementById("trap-down"),
@@ -328,6 +333,7 @@
       els.id.value = "";
       els.date.value = todayISO();
       els.instrument.value = "";
+      els.observation.value = "";
       els.thesis.value = "";
       els.trapUp.value = "";
       els.trapDown.value = "";
@@ -340,7 +346,7 @@
     function renderBrief(entries) {
       if (!entries.length) {
         els.briefDate.textContent = "No saved entries yet";
-        els.briefContent.innerHTML = '<p class="sub">Add an end-of-day entry below—your latest thesis, trap zones, and invalidation will appear here automatically for the next session.</p>';
+        els.briefContent.innerHTML = '<p class="sub">Add an entry below—your latest observation, thesis, trap zones, and invalidation will appear here automatically for the next session.</p>';
         return;
       }
       const latest = entries[0];
@@ -348,7 +354,11 @@
       els.briefContent.innerHTML = `
         <div class="morning-grid">
           <div class="morning-box">
-            <strong>Thesis</strong>
+            <strong>Today's Observation</strong>
+            <div>${escapeHtml(latest.observation) || "—"}</div>
+          </div>
+          <div class="morning-box">
+            <strong>Next Session Thesis</strong>
             <div>${escapeHtml(latest.thesis) || "—"}</div>
           </div>
           <div class="morning-box">
@@ -358,10 +368,6 @@
           <div class="morning-box">
             <strong>True Invalidation</strong>
             <div>${escapeHtml(latest.invalidation) || "—"}</div>
-          </div>
-          <div class="morning-box">
-            <strong>Last Lesson</strong>
-            <div>${escapeHtml(latest.lesson) || "—"}</div>
           </div>
         </div>
       `;
@@ -381,6 +387,7 @@
               <button type="button" data-del="${e.id}">Delete</button>
             </div>
           </div>
+          ${e.observation ? `<div class="entry-meta"><strong>Observation:</strong> ${escapeHtml(e.observation)}</div>` : ""}
           <div class="entry-meta"><strong>Thesis:</strong> ${escapeHtml(e.thesis)}</div>
           ${e.invalidation ? `<div class="entry-meta"><strong>Invalidation:</strong> ${escapeHtml(e.invalidation)}</div>` : ""}
           <div class="entry-meta"><strong>Check:</strong> ${escapeHtml(e.biasCheck)}${e.lesson ? " • " + escapeHtml(e.lesson) : ""}</div>
@@ -402,6 +409,7 @@
         id: existingId || String(Date.now()),
         date: els.date.value || todayISO(),
         instrument: els.instrument.value.trim(),
+        observation: els.observation.value.trim(),
         thesis: els.thesis.value.trim(),
         trapUp: els.trapUp.value.trim(),
         trapDown: els.trapDown.value.trim(),
@@ -428,6 +436,7 @@
         els.id.value = found.id;
         els.date.value = found.date;
         els.instrument.value = found.instrument || "";
+        els.observation.value = found.observation || "";
         els.thesis.value = found.thesis || "";
         els.trapUp.value = found.trapUp || "";
         els.trapDown.value = found.trapDown || "";
@@ -445,7 +454,7 @@
 
     els.btnNew.addEventListener("click", () => {
       resetForm();
-      els.thesis.focus();
+      els.observation.focus();
     });
     els.btnClear.addEventListener("click", resetForm);
 
