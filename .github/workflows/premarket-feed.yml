@@ -1,0 +1,35 @@
+name: Update Pre-Market Feed
+
+on:
+  schedule:
+    # 02:15 UTC = 07:45 AM IST (Mon-Fri)
+    - cron: "15 2 * * 1-5"
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+jobs:
+  build-feed:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Fetch overnight news and upcoming events
+        run: node scripts/update-feed.mjs
+
+      - name: Commit updated market-feed.json
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add market-feed.json
+          if ! git diff --staged --quiet; then
+            git commit -m "chore: update pre-market feed"
+            git push
+          fi
