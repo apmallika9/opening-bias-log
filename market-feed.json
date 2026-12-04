@@ -1,0 +1,51 @@
+{
+  "updatedAt": "2026-12-04T02:37:13.553Z",
+  "news": [
+    {
+      "tag": "India / GIFT",
+      "text": "Stocks to watch: Rate-sensitive stocks, Paras Defence, Tata Power, Refex"
+    },
+    {
+      "tag": "Macro / Rates",
+      "text": "Sensex Today: Sensex, Nifty Expected to Open Higher; GIFT N…"
+    },
+    {
+      "tag": "Macro / Rates",
+      "text": "FIIs net sellers for first time in December, pull out ₹1,096 crore ahead of RBI decision"
+    },
+    {
+      "tag": "India / GIFT",
+      "text": "Stock Market Today: Sensex Falls 263 Points, Nifty Ends Lower Ahead of RBI Policy Decision"
+    },
+    {
+      "tag": "India / GIFT",
+      "text": "Gift Nifty Up 125 Points Ahead of RBI Policy Decision"
+    },
+    {
+      "tag": "Macro / Rates",
+      "text": "Share Markets Turn Cautious Ahead Of RBI MPC Decision, Sensex Ends 250 Points Down"
+    }
+  ],
+  "events": [
+    {
+      "date": "2026-12-04",
+      "impact": "High",
+      "title": "RBI MPC Policy Decision"
+    },
+    {
+      "date": "2026-12-08",
+      "impact": "High",
+      "title": "Nifty Weekly Expiry & US Fed FOMC"
+    },
+    {
+      "date": "2026-12-10",
+      "impact": "Medium",
+      "title": "Sensex Weekly Expiry"
+    },
+    {
+      "date": "2026-12-29",
+      "impact": "High",
+      "title": "NSE Monthly F&O Expiry"
+    }
+  ]
+}
