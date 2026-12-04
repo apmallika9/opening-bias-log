@@ -14,6 +14,7 @@
       --accent: #ff6a00;
       --accent-hover: #ff8229;
       --ok: #22c55e;
+      --warn: #f59e0b;
       --border: rgba(255, 255, 255, 0.11);
     }
     * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -24,7 +25,7 @@
       line-height: 1.55;
       padding: 24px 16px 64px;
     }
-    .wrap { max-width: 980px; margin: 0 auto; }
+    .wrap { max-width: 1020px; margin: 0 auto; }
     header {
       display: flex;
       flex-wrap: wrap;
@@ -92,44 +93,22 @@
     }
     .morning-box strong { display: block; font-size: 0.82rem; color: var(--muted); margin-bottom: 4px; }
 
-    .playbook-list {
-      list-style: none;
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
-      margin-top: 10px;
+    .grid-2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 20px;
+      align-items: start;
+      margin-bottom: 20px;
     }
-    .playbook-item {
-      display: flex;
-      justify-content: space-between;
-      align-items: flex-start;
-      gap: 12px;
-      background: rgba(7, 13, 22, 0.65);
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 10px 12px;
-      font-size: 0.92rem;
-    }
-    .playbook-text { flex: 1; }
-    .playbook-del {
-      padding: 2px 8px;
-      font-size: 0.76rem;
-      background: transparent;
-    }
-    .playbook-add {
-      display: flex;
-      gap: 10px;
-      margin-top: 12px;
-    }
-    @media (max-width: 560px) { .playbook-add { flex-direction: column; } }
-
     .grid-main {
       display: grid;
       grid-template-columns: 1.15fr 0.85fr;
       gap: 22px;
       align-items: start;
     }
-    @media (max-width: 820px) { .grid-main { grid-template-columns: 1fr; } }
+    @media (max-width: 820px) {
+      .grid-2, .grid-main { grid-template-columns: 1fr; }
+    }
 
     .card {
       background: var(--card);
@@ -158,6 +137,54 @@
       border-color: var(--accent);
     }
     textarea { min-height: 70px; resize: vertical; }
+
+    .item-list {
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin-top: 10px;
+    }
+    .list-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 10px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+      font-size: 0.9rem;
+    }
+    .list-row-main { flex: 1; }
+    .tag {
+      display: inline-block;
+      font-size: 0.74rem;
+      font-weight: 700;
+      padding: 2px 7px;
+      border-radius: 999px;
+      margin-right: 6px;
+      background: rgba(255, 106, 0, 0.16);
+      color: var(--accent);
+    }
+    .tag-high {
+      background: rgba(245, 158, 11, 0.18);
+      color: var(--warn);
+    }
+    .mini-del {
+      padding: 2px 8px;
+      font-size: 0.76rem;
+      background: transparent;
+    }
+    .inline-form {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 12px;
+    }
+    .inline-form input, .inline-form select {
+      flex: 1 1 140px;
+    }
 
     .rules-list { list-style: none; display: flex; flex-direction: column; gap: 10px; }
     .rules-list li {
@@ -200,10 +227,11 @@
       <div>
         <span class="pill">Opening Bias Guardrail</span>
         <h1>Pre-Market &amp; End-of-Day Log</h1>
-        <p class="sub">Log today's observation and next-session thesis; review before the open so first-candle noise doesn't flip your bias.</p>
+        <p class="sub">Review overnight cues, upcoming events, and your thesis before the open so first-candle noise doesn't flip your bias.</p>
       </div>
       <div class="toolbar">
         <button type="button" id="btn-new">+ New Entry</button>
+        <button type="button" id="btn-sync-feed">Sync market-feed.json</button>
         <button type="button" id="btn-export">Export JSON</button>
         <label class="file-btn" for="import-file">Import JSON</label>
         <input type="file" id="import-file" accept="application/json" style="display:none;" />
@@ -220,13 +248,50 @@
       </div>
     </section>
 
+    <div class="grid-2">
+      <section class="card" id="news-section">
+        <div class="banner-top" style="margin-bottom:4px;">
+          <span class="pill">Post-Market &amp; Overnight News</span>
+          <span class="sub" id="feed-status">After close yesterday to pre-open today</span>
+        </div>
+        <ul class="item-list" id="news-list"></ul>
+        <form class="inline-form" id="news-form">
+          <select id="news-tag">
+            <option value="India / GIFT">India / GIFT</option>
+            <option value="Macro / Rates">Macro / Rates</option>
+            <option value="Global / Crude">Global / Crude</option>
+            <option value="Stocks / Flows">Stocks / Flows</option>
+          </select>
+          <input type="text" id="news-input" placeholder="Add overnight or pre-market headline/cue..." required />
+          <button type="submit" class="btn-primary">Add News</button>
+        </form>
+      </section>
+
+      <section class="card" id="events-section">
+        <div class="banner-top" style="margin-bottom:4px;">
+          <span class="pill">Upcoming Events</span>
+          <span class="sub">Expiries, policy meets, macro &amp; catalysts</span>
+        </div>
+        <ul class="item-list" id="events-list"></ul>
+        <form class="inline-form" id="events-form">
+          <input type="date" id="event-date" required />
+          <select id="event-impact">
+            <option value="High">High Impact</option>
+            <option value="Medium">Medium Impact</option>
+          </select>
+          <input type="text" id="event-title" placeholder="Event (e.g., Nifty Weekly Expiry, FOMC)" required />
+          <button type="submit" class="btn-primary">Add Event</button>
+        </form>
+      </section>
+    </div>
+
     <section class="card" id="playbook-section">
       <div class="banner-top" style="margin-bottom:4px;">
         <span class="pill">Daily Pre-Market Playbook</span>
         <span class="sub">Standing observations to read every morning before market opens</span>
       </div>
-      <ul class="playbook-list" id="playbook-list"></ul>
-      <form class="playbook-add" id="playbook-form">
+      <ul class="item-list" id="playbook-list"></ul>
+      <form class="inline-form" id="playbook-form">
         <input type="text" id="playbook-input" placeholder="Add a recurring observation (e.g., high-green options pulling back at close often bounce green next session)..." required />
         <button type="submit" class="btn-primary">Add Rule</button>
       </form>
@@ -323,8 +388,22 @@
   <script>
     const STORAGE_KEY = "tenaxa_opening_bias_logs_v1";
     const PLAYBOOK_KEY = "tenaxa_premarket_playbook_v1";
+    const NEWS_KEY = "tenaxa_overnight_news_v1";
+    const EVENTS_KEY = "tenaxa_upcoming_events_v1";
+
     const DEFAULT_PLAYBOOK = [
       "Options which are highly green today but at the end of the day close lower than their high/intraday peak often become green again tomorrow most of the times."
+    ];
+    const DEFAULT_NEWS = [
+      { tag: "India / GIFT", text: "GIFT NIFTY signals cautious/lower open ahead of RBI MPC policy outcome today." },
+      { tag: "Macro / Rates", text: "Markets watch RBI rate decision and commentary alongside elevated crude oil and US yields." },
+      { tag: "Stocks / Flows", text: "Banking and PSU bank stocks lagged in the prior session while select pharma/defence names drew focus." }
+    ];
+    const DEFAULT_EVENTS = [
+      { date: "2026-12-04", impact: "High", title: "RBI MPC Policy Decision" },
+      { date: "2026-12-08", impact: "High", title: "Nifty Weekly Expiry & US Fed FOMC" },
+      { date: "2026-12-10", impact: "Medium", title: "Sensex Weekly Expiry" },
+      { date: "2026-12-29", impact: "High", title: "NSE Monthly F&O Expiry" }
     ];
 
     const els = {
@@ -343,8 +422,10 @@
       entriesList: document.getElementById("entries-list"),
       briefDate: document.getElementById("brief-date"),
       briefContent: document.getElementById("brief-content"),
+      feedStatus: document.getElementById("feed-status"),
       saveStatus: document.getElementById("save-status"),
       btnNew: document.getElementById("btn-new"),
+      btnSyncFeed: document.getElementById("btn-sync-feed"),
       btnClear: document.getElementById("btn-clear"),
       btnExport: document.getElementById("btn-export"),
       importFile: document.getElementById("import-file"),
@@ -352,58 +433,36 @@
       playbookForm: document.getElementById("playbook-form"),
       playbookInput: document.getElementById("playbook-input"),
       playbookList: document.getElementById("playbook-list"),
+      newsForm: document.getElementById("news-form"),
+      newsTag: document.getElementById("news-tag"),
+      newsInput: document.getElementById("news-input"),
+      newsList: document.getElementById("news-list"),
+      eventsForm: document.getElementById("events-form"),
+      eventDate: document.getElementById("event-date"),
+      eventImpact: document.getElementById("event-impact"),
+      eventTitle: document.getElementById("event-title"),
+      eventsList: document.getElementById("events-list"),
     };
-
-    async function autoSyncFeedOnLoad() {
-      try {
-        const res = await fetch(`./market-feed.json?t=${Date.now()}`, { cache: "no-store" });
-        if (!res.ok) return;
-        const feed = await res.json();
-        if (Array.isArray(feed.news) && feed.news.length) {
-          writeJsonKey(NEWS_KEY, feed.news);
-        }
-        if (Array.isArray(feed.events) && feed.events.length) {
-          writeJsonKey(EVENTS_KEY, feed.events);
-        }
-        refresh();
-      } catch {
-        // Offline or file not yet generated; keep localStorage items
-      }
-    }
 
     function todayISO() {
       return new Date().toISOString().slice(0, 10);
     }
 
-    function loadEntries() {
+    function readJsonKey(key, fallback) {
       try {
-        const raw = localStorage.getItem(STORAGE_KEY);
-        return raw ? JSON.parse(raw) : [];
-      } catch {
-        return [];
-      }
-    }
-
-    function saveEntries(items) {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(items));
-    }
-
-    function loadPlaybook() {
-      try {
-        const raw = localStorage.getItem(PLAYBOOK_KEY);
+        const raw = localStorage.getItem(key);
         if (raw === null) {
-          localStorage.setItem(PLAYBOOK_KEY, JSON.stringify(DEFAULT_PLAYBOOK));
-          return [...DEFAULT_PLAYBOOK];
+          localStorage.setItem(key, JSON.stringify(fallback));
+          return Array.isArray(fallback) ? [...fallback] : fallback;
         }
-        const parsed = JSON.parse(raw);
-        return Array.isArray(parsed) ? parsed : [...DEFAULT_PLAYBOOK];
+        return JSON.parse(raw);
       } catch {
-        return [...DEFAULT_PLAYBOOK];
+        return Array.isArray(fallback) ? [...fallback] : fallback;
       }
     }
 
-    function savePlaybook(items) {
-      localStorage.setItem(PLAYBOOK_KEY, JSON.stringify(items));
+    function writeJsonKey(key, val) {
+      localStorage.setItem(key, JSON.stringify(val));
     }
 
     function escapeHtml(str) {
@@ -414,16 +473,55 @@
         .replace(/"/g, "&quot;");
     }
 
+    function renderNews() {
+      const items = readJsonKey(NEWS_KEY, DEFAULT_NEWS);
+      if (!Array.isArray(items) || !items.length) {
+        els.newsList.innerHTML = '<li class="sub">No overnight news items added yet.</li>';
+        return;
+      }
+      els.newsList.innerHTML = items.map((n, idx) => `
+        <li class="list-row">
+          <div class="list-row-main">
+            <span class="tag">${escapeHtml(n.tag || "Cue")}</span>
+            <span>${escapeHtml(n.text)}</span>
+          </div>
+          <button type="button" class="mini-del" data-news-del="${idx}">Remove</button>
+        </li>
+      `).join("");
+    }
+
+    function renderEvents() {
+      const items = readJsonKey(EVENTS_KEY, DEFAULT_EVENTS);
+      if (!Array.isArray(items) || !items.length) {
+        els.eventsList.innerHTML = '<li class="sub">No upcoming events added yet.</li>';
+        return;
+      }
+      const sorted = [...items].sort((a, b) => (a.date || "").localeCompare(b.date || ""));
+      els.eventsList.innerHTML = sorted.map((ev) => {
+        const origIdx = items.indexOf(ev);
+        const isHigh = ev.impact === "High";
+        return `
+          <li class="list-row">
+            <div class="list-row-main">
+              <span class="tag ${isHigh ? "tag-high" : ""}">${escapeHtml(ev.date || "TBD")} • ${escapeHtml(ev.impact || "Event")}</span>
+              <span>${escapeHtml(ev.title)}</span>
+            </div>
+            <button type="button" class="mini-del" data-event-del="${origIdx}">Remove</button>
+          </li>
+        `;
+      }).join("");
+    }
+
     function renderPlaybook() {
-      const rules = loadPlaybook();
-      if (!rules.length) {
+      const rules = readJsonKey(PLAYBOOK_KEY, DEFAULT_PLAYBOOK);
+      if (!Array.isArray(rules) || !rules.length) {
         els.playbookList.innerHTML = '<li class="sub">No pre-market playbook rules added yet. Add one below.</li>';
         return;
       }
       els.playbookList.innerHTML = rules.map((rule, idx) => `
-        <li class="playbook-item">
-          <span class="playbook-text">${escapeHtml(rule)}</span>
-          <button type="button" class="playbook-del" data-rule-del="${idx}" title="Remove rule">Remove</button>
+        <li class="list-row">
+          <span class="list-row-main">${escapeHtml(rule)}</span>
+          <button type="button" class="mini-del" data-rule-del="${idx}">Remove</button>
         </li>
       `).join("");
     }
@@ -431,6 +529,7 @@
     function resetForm() {
       els.id.value = "";
       els.date.value = todayISO();
+      els.eventDate.value = todayISO();
       els.instrument.value = "";
       els.observation.value = "";
       els.thesis.value = "";
@@ -495,19 +594,96 @@
     }
 
     function refresh() {
-      const entries = loadEntries().sort((a, b) => (b.date || "").localeCompare(a.date || "") || (b.updatedAt || 0) - (a.updatedAt || 0));
+      const entries = readJsonKey(STORAGE_KEY, []).sort((a, b) => (b.date || "").localeCompare(a.date || "") || (b.updatedAt || 0) - (a.updatedAt || 0));
       renderBrief(entries);
       renderList(entries);
+      renderNews();
+      renderEvents();
       renderPlaybook();
     }
+
+    async function syncMarketFeed(showFeedback = false) {
+      try {
+        const res = await fetch(`./market-feed.json?t=${Date.now()}`, { cache: "no-store" });
+        if (!res.ok) {
+          if (showFeedback) {
+            els.saveStatus.textContent = "No market-feed.json yet (manual mode active)";
+            setTimeout(() => { els.saveStatus.textContent = ""; }, 2500);
+          }
+          return;
+        }
+        const feed = await res.json();
+        if (Array.isArray(feed.news) && feed.news.length) {
+          writeJsonKey(NEWS_KEY, feed.news);
+        }
+        if (Array.isArray(feed.events) && feed.events.length) {
+          writeJsonKey(EVENTS_KEY, feed.events);
+        }
+        if (feed.updatedAt && els.feedStatus) {
+          els.feedStatus.textContent = `Feed synced: ${new Date(feed.updatedAt).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })} IST`;
+        }
+        refresh();
+        if (showFeedback) {
+          els.saveStatus.textContent = "Synced market-feed.json";
+          setTimeout(() => { els.saveStatus.textContent = ""; }, 2500);
+        }
+      } catch {
+        if (showFeedback) {
+          els.saveStatus.textContent = "Manual mode active (no feed file)";
+          setTimeout(() => { els.saveStatus.textContent = ""; }, 2500);
+        }
+      }
+    }
+
+    els.newsForm.addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      const text = els.newsInput.value.trim();
+      if (!text) return;
+      const items = readJsonKey(NEWS_KEY, DEFAULT_NEWS);
+      items.unshift({ tag: els.newsTag.value, text });
+      writeJsonKey(NEWS_KEY, items);
+      els.newsInput.value = "";
+      renderNews();
+    });
+
+    els.newsList.addEventListener("click", (ev) => {
+      const idxAttr = ev.target.getAttribute("data-news-del");
+      if (idxAttr === null) return;
+      const items = readJsonKey(NEWS_KEY, DEFAULT_NEWS).filter((_, i) => i !== Number(idxAttr));
+      writeJsonKey(NEWS_KEY, items);
+      renderNews();
+    });
+
+    els.eventsForm.addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      const title = els.eventTitle.value.trim();
+      if (!title) return;
+      const items = readJsonKey(EVENTS_KEY, DEFAULT_EVENTS);
+      items.push({
+        date: els.eventDate.value || todayISO(),
+        impact: els.eventImpact.value,
+        title,
+      });
+      writeJsonKey(EVENTS_KEY, items);
+      els.eventTitle.value = "";
+      renderEvents();
+    });
+
+    els.eventsList.addEventListener("click", (ev) => {
+      const idxAttr = ev.target.getAttribute("data-event-del");
+      if (idxAttr === null) return;
+      const items = readJsonKey(EVENTS_KEY, DEFAULT_EVENTS).filter((_, i) => i !== Number(idxAttr));
+      writeJsonKey(EVENTS_KEY, items);
+      renderEvents();
+    });
 
     els.playbookForm.addEventListener("submit", (ev) => {
       ev.preventDefault();
       const text = els.playbookInput.value.trim();
       if (!text) return;
-      const rules = loadPlaybook();
+      const rules = readJsonKey(PLAYBOOK_KEY, DEFAULT_PLAYBOOK);
       rules.push(text);
-      savePlaybook(rules);
+      writeJsonKey(PLAYBOOK_KEY, rules);
       els.playbookInput.value = "";
       renderPlaybook();
     });
@@ -515,15 +691,14 @@
     els.playbookList.addEventListener("click", (ev) => {
       const idxAttr = ev.target.getAttribute("data-rule-del");
       if (idxAttr === null) return;
-      const idx = Number(idxAttr);
-      const rules = loadPlaybook().filter((_, i) => i !== idx);
-      savePlaybook(rules);
+      const rules = readJsonKey(PLAYBOOK_KEY, DEFAULT_PLAYBOOK).filter((_, i) => i !== Number(idxAttr));
+      writeJsonKey(PLAYBOOK_KEY, rules);
       renderPlaybook();
     });
 
     els.form.addEventListener("submit", (ev) => {
       ev.preventDefault();
-      const entries = loadEntries();
+      const entries = readJsonKey(STORAGE_KEY, []);
       const existingId = els.id.value;
       const record = {
         id: existingId || String(Date.now()),
@@ -541,7 +716,7 @@
       const next = existingId
         ? entries.map((x) => (x.id === existingId ? record : x))
         : [record, ...entries];
-      saveEntries(next);
+      writeJsonKey(STORAGE_KEY, next);
       refresh();
       els.saveStatus.textContent = "Saved";
       setTimeout(() => { els.saveStatus.textContent = ""; }, 2000);
@@ -551,7 +726,7 @@
       const editId = ev.target.getAttribute("data-edit");
       const delId = ev.target.getAttribute("data-del");
       if (editId) {
-        const found = loadEntries().find((x) => x.id === editId);
+        const found = readJsonKey(STORAGE_KEY, []).find((x) => x.id === editId);
         if (!found) return;
         els.id.value = found.id;
         els.date.value = found.date;
@@ -566,8 +741,8 @@
         els.formTitle.textContent = `Editing ${found.date}`;
         window.scrollTo({ top: 0, behavior: "smooth" });
       } else if (delId) {
-        const next = loadEntries().filter((x) => x.id !== delId);
-        saveEntries(next);
+        const next = readJsonKey(STORAGE_KEY, []).filter((x) => x.id !== delId);
+        writeJsonKey(STORAGE_KEY, next);
         refresh();
       }
     });
@@ -577,11 +752,14 @@
       els.observation.focus();
     });
     els.btnClear.addEventListener("click", resetForm);
+    els.btnSyncFeed.addEventListener("click", () => syncMarketFeed(true));
 
     els.btnExport.addEventListener("click", () => {
       const payload = {
-        entries: loadEntries(),
-        playbook: loadPlaybook(),
+        entries: readJsonKey(STORAGE_KEY, []),
+        playbook: readJsonKey(PLAYBOOK_KEY, DEFAULT_PLAYBOOK),
+        news: readJsonKey(NEWS_KEY, DEFAULT_NEWS),
+        events: readJsonKey(EVENTS_KEY, DEFAULT_EVENTS),
       };
       const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
       const url = URL.createObjectURL(blob);
@@ -600,10 +778,12 @@
         try {
           const parsed = JSON.parse(String(reader.result || "{}"));
           if (Array.isArray(parsed)) {
-            saveEntries(parsed);
+            writeJsonKey(STORAGE_KEY, parsed);
           } else if (parsed && typeof parsed === "object") {
-            if (Array.isArray(parsed.entries)) saveEntries(parsed.entries);
-            if (Array.isArray(parsed.playbook)) savePlaybook(parsed.playbook);
+            if (Array.isArray(parsed.entries)) writeJsonKey(STORAGE_KEY, parsed.entries);
+            if (Array.isArray(parsed.playbook)) writeJsonKey(PLAYBOOK_KEY, parsed.playbook);
+            if (Array.isArray(parsed.news)) writeJsonKey(NEWS_KEY, parsed.news);
+            if (Array.isArray(parsed.events)) writeJsonKey(EVENTS_KEY, parsed.events);
           }
           refresh();
         } catch {
@@ -620,7 +800,7 @@
 
     resetForm();
     refresh();
-    autoSyncFeedOnLoad();
+    syncMarketFeed(false);
   </script>
 </body>
 </html>
