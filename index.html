@@ -61,7 +61,7 @@
       border: 1px solid rgba(255, 106, 0, 0.4);
       border-radius: 12px;
       padding: 18px 20px;
-      margin-bottom: 24px;
+      margin-bottom: 20px;
     }
     .banner-top {
       display: flex;
@@ -91,6 +91,37 @@
       padding: 12px;
     }
     .morning-box strong { display: block; font-size: 0.82rem; color: var(--muted); margin-bottom: 4px; }
+
+    .playbook-list {
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin-top: 10px;
+    }
+    .playbook-item {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 12px;
+      background: rgba(7, 13, 22, 0.65);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+      font-size: 0.92rem;
+    }
+    .playbook-text { flex: 1; }
+    .playbook-del {
+      padding: 2px 8px;
+      font-size: 0.76rem;
+      background: transparent;
+    }
+    .playbook-add {
+      display: flex;
+      gap: 10px;
+      margin-top: 12px;
+    }
+    @media (max-width: 560px) { .playbook-add { flex-direction: column; } }
 
     .grid-main {
       display: grid;
@@ -189,6 +220,18 @@
       </div>
     </section>
 
+    <section class="card" id="playbook-section">
+      <div class="banner-top" style="margin-bottom:4px;">
+        <span class="pill">Daily Pre-Market Playbook</span>
+        <span class="sub">Standing observations to read every morning before market opens</span>
+      </div>
+      <ul class="playbook-list" id="playbook-list"></ul>
+      <form class="playbook-add" id="playbook-form">
+        <input type="text" id="playbook-input" placeholder="Add a recurring observation (e.g., high-green options pulling back at close often bounce green next session)..." required />
+        <button type="submit" class="btn-primary">Add Rule</button>
+      </form>
+    </section>
+
     <div class="grid-main">
       <div>
         <form class="card" id="log-form">
@@ -211,7 +254,7 @@
           </div>
 
           <div class="field">
-            <label for="thesis">What do I expect tomorrow?</label>
+            <label for="thesis">Next Session Thesis (What do I expect tomorrow?)</label>
             <textarea id="thesis" placeholder="e.g., Watching downside continuation / key resistance or support reaction..." required></textarea>
           </div>
 
@@ -279,6 +322,10 @@
 
   <script>
     const STORAGE_KEY = "tenaxa_opening_bias_logs_v1";
+    const PLAYBOOK_KEY = "tenaxa_premarket_playbook_v1";
+    const DEFAULT_PLAYBOOK = [
+      "Options which are highly green today but at the end of the day close lower than their high/intraday peak often become green again tomorrow most of the times."
+    ];
 
     const els = {
       form: document.getElementById("log-form"),
@@ -302,6 +349,9 @@
       btnExport: document.getElementById("btn-export"),
       importFile: document.getElementById("import-file"),
       btnResetRules: document.getElementById("btn-reset-rules"),
+      playbookForm: document.getElementById("playbook-form"),
+      playbookInput: document.getElementById("playbook-input"),
+      playbookList: document.getElementById("playbook-list"),
     };
 
     function todayISO() {
@@ -321,12 +371,44 @@
       localStorage.setItem(STORAGE_KEY, JSON.stringify(items));
     }
 
+    function loadPlaybook() {
+      try {
+        const raw = localStorage.getItem(PLAYBOOK_KEY);
+        if (raw === null) {
+          localStorage.setItem(PLAYBOOK_KEY, JSON.stringify(DEFAULT_PLAYBOOK));
+          return [...DEFAULT_PLAYBOOK];
+        }
+        const parsed = JSON.parse(raw);
+        return Array.isArray(parsed) ? parsed : [...DEFAULT_PLAYBOOK];
+      } catch {
+        return [...DEFAULT_PLAYBOOK];
+      }
+    }
+
+    function savePlaybook(items) {
+      localStorage.setItem(PLAYBOOK_KEY, JSON.stringify(items));
+    }
+
     function escapeHtml(str) {
       return String(str || "")
         .replace(/&/g, "&amp;")
         .replace(/</g, "&lt;")
         .replace(/>/g, "&gt;")
         .replace(/"/g, "&quot;");
+    }
+
+    function renderPlaybook() {
+      const rules = loadPlaybook();
+      if (!rules.length) {
+        els.playbookList.innerHTML = '<li class="sub">No pre-market playbook rules added yet. Add one below.</li>';
+        return;
+      }
+      els.playbookList.innerHTML = rules.map((rule, idx) => `
+        <li class="playbook-item">
+          <span class="playbook-text">${escapeHtml(rule)}</span>
+          <button type="button" class="playbook-del" data-rule-del="${idx}" title="Remove rule">Remove</button>
+        </li>
+      `).join("");
     }
 
     function resetForm() {
@@ -399,7 +481,28 @@
       const entries = loadEntries().sort((a, b) => (b.date || "").localeCompare(a.date || "") || (b.updatedAt || 0) - (a.updatedAt || 0));
       renderBrief(entries);
       renderList(entries);
+      renderPlaybook();
     }
+
+    els.playbookForm.addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      const text = els.playbookInput.value.trim();
+      if (!text) return;
+      const rules = loadPlaybook();
+      rules.push(text);
+      savePlaybook(rules);
+      els.playbookInput.value = "";
+      renderPlaybook();
+    });
+
+    els.playbookList.addEventListener("click", (ev) => {
+      const idxAttr = ev.target.getAttribute("data-rule-del");
+      if (idxAttr === null) return;
+      const idx = Number(idxAttr);
+      const rules = loadPlaybook().filter((_, i) => i !== idx);
+      savePlaybook(rules);
+      renderPlaybook();
+    });
 
     els.form.addEventListener("submit", (ev) => {
       ev.preventDefault();
@@ -459,7 +562,11 @@
     els.btnClear.addEventListener("click", resetForm);
 
     els.btnExport.addEventListener("click", () => {
-      const blob = new Blob([JSON.stringify(loadEntries(), null, 2)], { type: "application/json" });
+      const payload = {
+        entries: loadEntries(),
+        playbook: loadPlaybook(),
+      };
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
@@ -474,9 +581,13 @@
       const reader = new FileReader();
       reader.onload = () => {
         try {
-          const parsed = JSON.parse(String(reader.result || "[]"));
-          if (!Array.isArray(parsed)) return;
-          saveEntries(parsed);
+          const parsed = JSON.parse(String(reader.result || "{}"));
+          if (Array.isArray(parsed)) {
+            saveEntries(parsed);
+          } else if (parsed && typeof parsed === "object") {
+            if (Array.isArray(parsed.entries)) saveEntries(parsed.entries);
+            if (Array.isArray(parsed.playbook)) savePlaybook(parsed.playbook);
+          }
           refresh();
         } catch {
           // Ignore invalid JSON files
