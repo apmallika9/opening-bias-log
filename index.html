@@ -354,6 +354,23 @@
       playbookList: document.getElementById("playbook-list"),
     };
 
+    async function autoSyncFeedOnLoad() {
+      try {
+        const res = await fetch(`./market-feed.json?t=${Date.now()}`, { cache: "no-store" });
+        if (!res.ok) return;
+        const feed = await res.json();
+        if (Array.isArray(feed.news) && feed.news.length) {
+          writeJsonKey(NEWS_KEY, feed.news);
+        }
+        if (Array.isArray(feed.events) && feed.events.length) {
+          writeJsonKey(EVENTS_KEY, feed.events);
+        }
+        refresh();
+      } catch {
+        // Offline or file not yet generated; keep localStorage items
+      }
+    }
+
     function todayISO() {
       return new Date().toISOString().slice(0, 10);
     }
@@ -603,6 +620,7 @@
 
     resetForm();
     refresh();
+    autoSyncFeedOnLoad();
   </script>
 </body>
 </html>
