@@ -317,9 +317,11 @@
       </div>
       <p class="guardrail-note" id="fno-guardrail">Guardrail: do not chase into an unbroken Call Wall (resistance) or Put Wall (support). Follow the 5-Minute Opening Rule and your trap zones.</p>
       <div class="fno-tools">
+        <button type="button" id="btn-trigger-live" class="btn-primary">⚡ Refresh Live Now</button>
         <button type="button" id="btn-alerts">🔔 Enable Audio &amp; Desktop Alerts</button>
         <input type="url" id="live-feed-url" placeholder="Optional feed URL override (defaults to ./market-feed.json on this domain)" />
         <button type="button" id="btn-save-feed-url">Save Live URL</button>
+        <span class="sub" id="trigger-status"></span>
       </div>
     </section>
 
@@ -477,6 +479,7 @@
     const EVENTS_KEY = "tenaxa_upcoming_events_v1";
     const LIVE_FEED_URL_KEY = "tenaxa_live_feed_url_v1";
     const AUDIO_ALERTS_KEY = "tenaxa_audio_alerts_v1";
+    const TRIGGER_SECRET_KEY = "tenaxa_trigger_secret_v1";
 
     const DEFAULT_PLAYBOOK = [
       "Options which are highly green today but at the end of the day close lower than their high/intraday peak often become green again tomorrow most of the times."
@@ -533,6 +536,8 @@
       fnoContent: document.getElementById("fno-content"),
       fnoGuardrail: document.getElementById("fno-guardrail"),
       btnAlerts: document.getElementById("btn-alerts"),
+      btnTriggerLive: document.getElementById("btn-trigger-live"),
+      triggerStatus: document.getElementById("trigger-status"),
       liveFeedUrl: document.getElementById("live-feed-url"),
       btnSaveFeedUrl: document.getElementById("btn-save-feed-url"),
     };
@@ -1095,6 +1100,56 @@
       }
       if (audioAlertsEnabled) playChime();
       refreshAlertButton();
+    });
+
+    function triggerEndpointUrl() {
+      const remote = liveFeedUrl();
+      if (remote) {
+        try {
+          return new URL("/trigger", remote).toString();
+        } catch {
+          // Fall back to same origin
+        }
+      }
+      return "./trigger";
+    }
+
+    els.btnTriggerLive.addEventListener("click", async () => {
+      let secret = (localStorage.getItem(TRIGGER_SECRET_KEY) || "").trim();
+      if (!secret) {
+        const entered = window.prompt("Enter your Railway TRIGGER_SECRET (saved only in this browser):");
+        if (!entered || !entered.trim()) return;
+        secret = entered.trim();
+        localStorage.setItem(TRIGGER_SECRET_KEY, secret);
+      }
+
+      els.btnTriggerLive.disabled = true;
+      els.triggerStatus.textContent = "Pulling live Kite F&O + sending Telegram...";
+      try {
+        const res = await fetch(triggerEndpointUrl(), {
+          method: "POST",
+          headers: { "x-trigger-secret": secret },
+        });
+        if (res.status === 401) {
+          localStorage.removeItem(TRIGGER_SECRET_KEY);
+          els.triggerStatus.textContent = "Invalid TRIGGER_SECRET — cleared. Click again to re-enter.";
+          return;
+        }
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.ok) {
+          els.triggerStatus.textContent = `Trigger failed: ${data.error || res.status}`;
+          return;
+        }
+        await syncMarketFeed(false);
+        els.triggerStatus.textContent = data.result?.fno
+          ? "Live F&O refreshed + Telegram sent"
+          : `Feed refreshed (F&O skipped: ${data.result?.fnoError || "no data"})`;
+        setTimeout(() => { els.triggerStatus.textContent = ""; }, 5000);
+      } catch (err) {
+        els.triggerStatus.textContent = `Network error: ${err.message}`;
+      } finally {
+        els.btnTriggerLive.disabled = false;
+      }
     });
 
     resetForm();
