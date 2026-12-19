@@ -9,6 +9,7 @@ dotenv.config();
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const FEED_PATH = path.join(ROOT, "market-feed.json");
+const INDEX_PATH = path.join(ROOT, "index.html");
 const PORT = Number(process.env.PORT) || 3000;
 
 let memoryFeed = readFeedFromDisk();
@@ -29,7 +30,7 @@ function send(res, status, body, headers = {}) {
     "Access-Control-Allow-Origin": "*",
     "Access-Control-Allow-Headers": "Content-Type, x-trigger-secret",
     "Access-Control-Allow-Methods": "GET,POST,OPTIONS",
-    "Content-Type": typeof body === "string" ? "application/json; charset=utf-8" : "application/json; charset=utf-8",
+    "Content-Type": "application/json; charset=utf-8",
     "Cache-Control": "no-store",
     ...headers,
   });
@@ -54,6 +55,20 @@ const server = http.createServer(async (req, res) => {
 
   if (req.method === "OPTIONS") {
     send(res, 204, "");
+    return;
+  }
+
+  if (req.method === "GET" && (url.pathname === "/" || url.pathname === "/index.html")) {
+    try {
+      const html = fs.readFileSync(INDEX_PATH, "utf8");
+      res.writeHead(200, {
+        "Content-Type": "text/html; charset=utf-8",
+        "Cache-Control": "no-store",
+      });
+      res.end(html);
+    } catch {
+      send(res, 500, { ok: false, error: "index.html unavailable" });
+    }
     return;
   }
 

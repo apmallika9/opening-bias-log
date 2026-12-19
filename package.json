@@ -9,7 +9,8 @@
   "scripts": {
     "start": "node scripts/server.js",
     "update-feed": "node scripts/update-feed.js",
-    "test-alert": "node scripts/update-feed.js --dry-run"
+    "test-alert": "node scripts/update-feed.js --dry-run",
+    "trigger": "node scripts/trigger.js"
   },
   "dependencies": {
     "dotenv": "^16.4.7",

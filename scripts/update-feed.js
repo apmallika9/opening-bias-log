@@ -10,7 +10,8 @@ dotenv.config();
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const FEED_PATH = path.join(ROOT, "market-feed.json");
 const EVENTS_SEED_PATH = path.join(ROOT, "events-seed.json");
-const PAGE_URL = "https://apmallika9.github.io/opening-bias-log/";
+const PAGE_URL = process.env.PUBLIC_URL
+  || (process.env.RAILWAY_PUBLIC_DOMAIN ? `https://${process.env.RAILWAY_PUBLIC_DOMAIN}/` : "https://railway.app");
 const STRIKE_WINDOW = 1000;
 const QUOTE_BATCH = 400;
 
@@ -580,8 +581,7 @@ async function commitFeedToGithub(feedJson) {
   const token = process.env.GITHUB_TOKEN;
   const repo = process.env.GITHUB_REPO || "apmallika9/opening-bias-log";
   if (!token) {
-    console.warn("GITHUB_TOKEN not set; skipping GitHub commit");
-    return { skipped: true };
+    return { skipped: true, reason: "GITHUB_TOKEN not set" };
   }
 
   const contentsUrl = `https://api.github.com/repos/${repo}/contents/market-feed.json`;
