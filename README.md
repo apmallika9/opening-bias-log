@@ -28,24 +28,30 @@ npm start
 ## Railway ($5 Hobby Plan)
 
 1. Create a Railway project from this GitHub repo.
-2. Set the start command to `npm start` (`railway.toml` already points the health check at `/health`).
+2. On the web service, set **Custom Start Command** to `npm start` and **Healthcheck Path** to `/health` in the dashboard (`railway.toml` does not set them, so the cron service isn't affected).
 3. Add the environment variables below.
 4. Generate a public domain for the web service and open it. That URL is the app.
-5. Create a cron service (for example `fno-cron-worker`) from the same repo with start command `npm run trigger` and the schedules below. Give it `FEED_SERVER_URL` (the web service URL) and `TRIGGER_SECRET`.
+5. Create a cron service (for example `fno-cron-worker`) from the same repo with start command `npm run trigger` and the cron schedule below. Give it `FEED_SERVER_URL` (the web service URL) and `TRIGGER_SECRET`.
 
 The cron service must call the web service's `/trigger` and not run `npm run update-feed` itself. Each Railway service has its own disk, so a feed written by the cron container would never reach the web service that serves the page.
 
-### Cron schedules (IST → UTC)
+### Cron schedule
 
-| Alert | IST | Railway Cron (UTC, Mon–Fri) |
+Use one Railway cron expression (UTC, Monday–Friday):
+
+```text
+2,17,32,47 3-10 * * 1-5
+```
+
+It fires every 15 minutes at `:02`, `:17`, `:32`, and `:47` IST. The script skips any run outside 09:00–15:52 IST, so the effective alerts run from **9:02 AM through 3:47 PM IST**. Pass `--force` to `npm run trigger` or `npm run update-feed` to bypass the window for a manual test. `--dry-run` always runs and never sends Telegram.
+
+| IST time | Phase | Telegram header |
 | --- | --- | --- |
-| Pre-Market | 8:55 AM | `25 3 * * 1-5` |
-| Intraday 9:30 AM | 9:30 AM | `0 4 * * 1-5` |
-| Intraday every 30 min | 10:00 AM – 3:00 PM | `0,30 4-9 * * 1-5` |
-| Intraday 3:00 PM | 3:00 PM | `30 9 * * 1-5` |
-| Post-Market | 3:45 PM | `15 10 * * 1-5` |
+| 09:00–09:14 | `PRE_MARKET` | 🌅 PRE-MARKET CHECK |
+| 09:15–15:35 | `INTRADAY_15M` | 📊 15-MIN F&O PULSE |
+| 15:36–15:52 | `POST_MARKET` | 🏁 POST-MARKET EOD WRAP |
 
-The 9:30 AM slot is covered by `0 4 * * 1-5`. The 3:00 PM slot is covered by `30 9 * * 1-5`. Together with `0,30 4-9 * * 1-5`, that is every 30 minutes from 9:30 AM through 3:00 PM IST.
+Each alert shows a `CE`, `PE`, or `NEUTRAL / RANGE` bias per index, PCR with its 15-minute change, Max Pain distance, near-spot and outer OI walls in Lakhs/Crores, and one guardrail line.
 
 ### Environment variables
 
@@ -70,6 +76,6 @@ Kite access tokens are cached in the OS temp directory as `kite-session.json` an
 
 ## UI
 
-Open the Railway URL and enable audio/desktop alerts. The page loads `./market-feed.json` from the same domain by default. The URL box is only an optional override, for example when you open the page from GitHub Pages. The banner polls every 60 seconds and shows a stale-data badge if the snapshot is more than 35 minutes old during 9:15 AM – 3:30 PM IST.
+Open the Railway URL and enable audio/desktop alerts. The page loads `./market-feed.json` from the same domain by default. The URL box is only an optional override, for example when you open the page from GitHub Pages. The banner polls every 60 seconds and shows a stale-data badge if the snapshot is more than 20 minutes old during 9:15 AM – 3:30 PM IST. Each index card shows the same `CE` / `PE` / `NEUTRAL` bias badge as Telegram.
 
 The existing GitHub Action still refreshes overnight RSS news and `events-seed.json` at 7:45 AM IST on weekdays.

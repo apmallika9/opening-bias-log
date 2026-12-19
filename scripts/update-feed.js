@@ -14,6 +14,7 @@ const PAGE_URL = process.env.PUBLIC_URL
   || (process.env.RAILWAY_PUBLIC_DOMAIN ? `https://${process.env.RAILWAY_PUBLIC_DOMAIN}/` : "https://railway.app");
 const STRIKE_WINDOW = 1000;
 const QUOTE_BATCH = 400;
+const NEAR_WALL_RATIO = 0.5;
 
 const RSS_FEEDS = [
   {
@@ -148,22 +149,40 @@ function istParts(date = new Date()) {
   };
 }
 
+const WINDOW_START_MINS = 9 * 60;
+const INTRADAY_START_MINS = 9 * 60 + 15;
+const POST_MARKET_START_MINS = 15 * 60 + 36;
+const WINDOW_END_MINS = 15 * 60 + 52;
+
+function istMinutes(now = new Date()) {
+  const { hour24, minute } = istParts(now);
+  return hour24 * 60 + minute;
+}
+
+export function isWithinAlertWindow(now = new Date()) {
+  const mins = istMinutes(now);
+  return mins >= WINDOW_START_MINS && mins <= WINDOW_END_MINS;
+}
+
+export function istTimeLabel(now = new Date()) {
+  return istParts(now).label;
+}
+
 function resolvePhase(now = new Date()) {
   const forced = String(process.env.ALERT_PHASE || "").toUpperCase();
-  if (["PRE_MARKET", "INTRADAY_30M", "POST_MARKET"].includes(forced)) {
+  if (["PRE_MARKET", "INTRADAY_15M", "POST_MARKET"].includes(forced)) {
     return forced;
   }
-  const { hour24, minute } = istParts(now);
-  const mins = hour24 * 60 + minute;
-  if (mins < 9 * 60 + 15) return "PRE_MARKET";
-  if (mins >= 15 * 60 + 30) return "POST_MARKET";
-  return "INTRADAY_30M";
+  const mins = istMinutes(now);
+  if (mins < INTRADAY_START_MINS) return "PRE_MARKET";
+  if (mins >= POST_MARKET_START_MINS) return "POST_MARKET";
+  return "INTRADAY_15M";
 }
 
 function phaseLabel(phase) {
-  if (phase === "PRE_MARKET") return "Pre-Market Alert";
-  if (phase === "POST_MARKET") return "Post-Market Alert";
-  return "Intraday 30-Min Alert";
+  if (phase === "PRE_MARKET") return "Pre-Market Check";
+  if (phase === "POST_MARKET") return "Post-Market EOD Wrap";
+  return "15-Min F&O Pulse";
 }
 
 function parseCsvLine(line) {
@@ -283,24 +302,79 @@ function computeMaxPain(strikes, chain) {
   return bestStrike;
 }
 
+function compactOi(n, { signed = false } = {}) {
+  const v = Number(n);
+  if (n === null || n === undefined || !Number.isFinite(v)) return "—";
+  const abs = Math.abs(v);
+  const sign = v < 0 ? "-" : (signed && v > 0 ? "+" : "");
+  let body;
+  if (abs >= 1e7) body = `${(abs / 1e7).toFixed(2)} Cr`;
+  else if (abs >= 1e5) body = `${(abs / 1e5).toFixed(1)}L`;
+  else if (abs >= 1e3) body = `${(abs / 1e3).toFixed(1)}K`;
+  else body = String(Math.round(abs));
+  return `${sign}${body}`;
+}
+
+function oiChangeFor(priorMap, strike, side, oi) {
+  if (!priorMap) return null;
+  return oi - (priorMap[String(strike)]?.[side === "CE" ? "ce" : "pe"] || 0);
+}
+
 function wallFrom(strikes, chain, side, priorMap) {
   let best = null;
   for (const strike of strikes) {
     const row = chain.get(strike);
     const oi = side === "CE" ? row.ceOi : row.peOi;
     if (!best || oi > best.oi) {
-      const priorOi = priorMap?.[String(strike)]?.[side === "CE" ? "ce" : "pe"] || 0;
-      best = {
-        strike,
-        oi,
-        oiChange: oi - priorOi,
-      };
+      best = { strike, oi, oiChange: oiChangeFor(priorMap, strike, side, oi) };
     }
   }
   return best;
 }
 
+// "Heavy" = at least NEAR_WALL_RATIO of the outer wall's OI, so thin strikes next to spot are skipped.
+function nearWallFrom(strikes, chain, spot, side, priorMap, outerWall) {
+  const threshold = (outerWall?.oi || 0) * NEAR_WALL_RATIO;
+  const candidates = side === "CE"
+    ? strikes.filter((s) => s >= spot)
+    : strikes.filter((s) => s <= spot).reverse();
+  for (const strike of candidates) {
+    const row = chain.get(strike);
+    const oi = side === "CE" ? row.ceOi : row.peOi;
+    if (oi > 0 && oi >= threshold) {
+      return { strike, oi, oiChange: oiChangeFor(priorMap, strike, side, oi) };
+    }
+  }
+  return outerWall;
+}
+
+function computeBias({ spot, maxPain, pcr, pcrDelta, unwinding, nearCallWall, nearPutWall }) {
+  const callUnwinding = unwinding?.signal === "UNWINDING" && unwinding.type === "CE";
+  const putUnwinding = unwinding?.signal === "UNWINDING" && unwinding.type === "PE";
+  const bullish = (pcr >= 1.05 || pcrDelta >= 0.05) && (spot > maxPain || callUnwinding);
+  const bearish = (pcr <= 0.75 || pcrDelta <= -0.05) && (spot < maxPain || putUnwinding);
+  const trigger = `Lean CE above ${fmtStrike(nearCallWall?.strike)} | PE below ${fmtStrike(nearPutWall?.strike)}`;
+
+  if (bullish && !bearish) {
+    return { side: "CE", label: "CE (Buy Dips / Breakout)", trigger };
+  }
+  if (bearish && !bullish) {
+    return { side: "PE", label: "PE (Sell Rallies / Breakdown)", trigger };
+  }
+  return { side: "NEUTRAL", label: "NEUTRAL / RANGE", trigger };
+}
+
 function detectUnwinding(strikes, chain, spot, priorMap) {
+  if (!priorMap) {
+    return {
+      strike: null,
+      type: null,
+      oi: null,
+      oiChange: null,
+      signal: "BASELINE",
+      note: "First snapshot today — OI change tracking starts next run",
+    };
+  }
   const atm = nearestStrike(strikes, spot);
   const atmIdx = strikes.indexOf(atm);
   const nearby = strikes.slice(Math.max(0, atmIdx - 3), atmIdx + 4);
@@ -328,7 +402,7 @@ function detectUnwinding(strikes, chain, spot, priorMap) {
     return {
       ...unwinding,
       signal: "UNWINDING",
-      note: `${unwinding.strike} ${unwinding.type} OI down ${Math.abs(unwinding.oiChange).toLocaleString("en-IN")} — short covering / unwinding`,
+      note: `${fmtStrike(unwinding.strike)} ${unwinding.type} ${compactOi(unwinding.oiChange, { signed: true })} — unwinding / short covering`,
     };
   }
   const writing = candidates.sort((a, b) => b.oiChange - a.oiChange)[0];
@@ -337,8 +411,8 @@ function detectUnwinding(strikes, chain, spot, priorMap) {
     ...writing,
     signal: writing.oiChange > 0 ? "WRITING" : "FLAT",
     note: writing.oiChange > 0
-      ? `${writing.strike} ${writing.type} OI up ${writing.oiChange.toLocaleString("en-IN")} — fresh writing`
-      : "No material ATM/near-OTM OI change versus the prior snapshot",
+      ? `${fmtStrike(writing.strike)} ${writing.type} ${compactOi(writing.oiChange, { signed: true })} — fresh writing`
+      : "No material ATM OI change",
   };
 }
 
@@ -383,15 +457,26 @@ function buildIndexAlert(name, instruments, quotes, spot, priorIndex, today) {
   const priorMap = sameDay ? priorIndex?.oiMap : null;
   const pcrDelta = sameDay && Number.isFinite(priorPcr) ? round2(pcr - priorPcr) : 0;
 
+  const maxPain = computeMaxPain(strikes, chain);
+  const callWall = wallFrom(strikes, chain, "CE", priorMap);
+  const putWall = wallFrom(strikes, chain, "PE", priorMap);
+  const nearCallWall = nearWallFrom(strikes, chain, spot, "CE", priorMap, callWall);
+  const nearPutWall = nearWallFrom(strikes, chain, spot, "PE", priorMap, putWall);
+  const unwinding = detectUnwinding(strikes, chain, spot, priorMap);
+
   return {
     expiry,
     spot: round2(spot),
     pcr,
     pcrDelta,
-    maxPain: computeMaxPain(strikes, chain),
-    callWall: wallFrom(strikes, chain, "CE", priorMap),
-    putWall: wallFrom(strikes, chain, "PE", priorMap),
-    unwinding: detectUnwinding(strikes, chain, spot, priorMap),
+    maxPain,
+    maxPainDistance: round2(spot - maxPain),
+    callWall,
+    putWall,
+    nearCallWall,
+    nearPutWall,
+    unwinding,
+    bias: computeBias({ spot, maxPain, pcr, pcrDelta, unwinding, nearCallWall, nearPutWall }),
     snapshotDate: today,
     oiMap,
   };
@@ -457,9 +542,9 @@ function fmtNum(n, digits = 2) {
   return Number(n).toLocaleString("en-IN", { maximumFractionDigits: digits, minimumFractionDigits: digits });
 }
 
-function fmtOi(n) {
-  if (!Number.isFinite(Number(n))) return "—";
-  return Number(n).toLocaleString("en-IN");
+function fmtStrike(n) {
+  if (n === null || n === undefined || !Number.isFinite(Number(n))) return "—";
+  return Number(n).toLocaleString("en-IN", { maximumFractionDigits: 0 });
 }
 
 function signed(n) {
@@ -468,38 +553,81 @@ function signed(n) {
   return `${prefix}${fmtNum(value)}`;
 }
 
-function wallText(wall) {
-  if (!wall) return "—";
-  return `${wall.strike} (OI ${fmtOi(wall.oi)}, Δ ${wall.oiChange > 0 ? "+" : ""}${fmtOi(wall.oiChange)})`;
+function signedPts(n) {
+  const value = Math.round(Number(n) || 0);
+  return `${value > 0 ? "+" : ""}${value.toLocaleString("en-IN")}`;
 }
 
-function indexTelegramBlock(title, data) {
-  if (!data) return `<b>${title}</b>\nData unavailable`;
-  return [
-    `<b>${title}</b>  Exp ${data.expiry}`,
-    `Spot <b>${fmtNum(data.spot)}</b>  |  Max Pain <b>${data.maxPain}</b>`,
-    `PCR <b>${fmtNum(data.pcr)}</b>  (30m Δ ${signed(data.pcrDelta)})`,
-    `Call Wall / Resistance: ${wallText(data.callWall)}`,
-    `Put Wall / Support: ${wallText(data.putWall)}`,
-    `OI signal: ${data.unwinding?.note || "—"}`,
-  ].join("\n");
+function esc(str) {
+  return String(str ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+function fmtExpiry(expiry) {
+  const date = new Date(`${expiry}T00:00:00Z`);
+  if (Number.isNaN(date.getTime())) return expiry || "—";
+  return date.toLocaleDateString("en-GB", { day: "2-digit", month: "short", timeZone: "UTC" });
+}
+
+function wallShort(wall) {
+  if (!wall) return "—";
+  const change = wall.oiChange === null || wall.oiChange === undefined
+    ? ""
+    : `, ${compactOi(wall.oiChange, { signed: true })}`;
+  return `${fmtStrike(wall.strike)} (${compactOi(wall.oi)}${change})`;
+}
+
+const BIAS_EMOJI = { CE: "🟢", PE: "🔴", NEUTRAL: "🟡" };
+
+const PHASE_HEADERS = {
+  PRE_MARKET: "🌅 PRE-MARKET CHECK",
+  INTRADAY_15M: "📊 15-MIN F&O PULSE",
+  POST_MARKET: "🏁 POST-MARKET EOD WRAP",
+};
+
+const PHASE_GUARDRAILS = {
+  PRE_MARKET: "5-min rule: no entry until the first 5-min candle closes; respect your trap zones.",
+  INTRADAY_15M: "Don't chase into unbroken walls; act only on a 5-min close beyond the near zone.",
+  POST_MARKET: "Log today's observation, thesis & lessons before tomorrow's open.",
+};
+
+function indexTelegramBlock(title, d) {
+  if (!d) return `<b>${title}</b>\nData unavailable`;
+  const bias = d.bias || { side: "NEUTRAL", label: "NEUTRAL / RANGE" };
+  const lines = [
+    `<b>${title}</b> ${fmtNum(d.spot)} · Exp ${esc(fmtExpiry(d.expiry))}`,
+    `${BIAS_EMOJI[bias.side] || "🟡"} Bias: <b>${esc(bias.label)}</b>`,
+  ];
+  if (bias.side === "NEUTRAL" && bias.trigger) lines.push(`↳ ${esc(bias.trigger)}`);
+  lines.push(
+    `Max Pain ${fmtStrike(d.maxPain)} (${signedPts(d.maxPainDistance)} pts)`,
+    `PCR ${fmtNum(d.pcr)} (15m Δ ${signed(d.pcrDelta)})`,
+    `Near: R ${fmtStrike(d.nearCallWall?.strike)} · S ${fmtStrike(d.nearPutWall?.strike)}`,
+    `Walls: R ${wallShort(d.callWall)} · S ${wallShort(d.putWall)}`,
+    `OI: ${esc(d.unwinding?.note || "—")}`,
+  );
+  return lines.join("\n");
 }
 
 function giftCues(news) {
   return (news || [])
     .filter((item) => item.tag === "India / GIFT")
-    .slice(0, 3)
-    .map((item) => `• ${item.text}`)
+    .slice(0, 2)
+    .map((item) => {
+      const text = item.text.length > 90 ? `${item.text.slice(0, 87)}…` : item.text;
+      return `• ${esc(text)}`;
+    })
     .join("\n");
 }
 
 function buildTelegramHtml(feed) {
   const alert = feed.fnoAlert || {};
-  const phase = alert.phase;
+  const phase = PHASE_HEADERS[alert.phase] ? alert.phase : "INTRADAY_15M";
   const lines = [
-    `<b>${alert.phaseLabel || "F&O Alert"}</b>`,
-    `${alert.istTime || ""}`,
-    `India VIX: <b>${fmtNum(alert.indiaVix)}</b>`,
+    `<b>${esc(PHASE_HEADERS[phase])}</b>`,
+    `${esc(alert.istTime || "")} · VIX <b>${fmtNum(alert.indiaVix)}</b>`,
     "",
     indexTelegramBlock("NIFTY", alert.nifty),
     "",
@@ -509,30 +637,13 @@ function buildTelegramHtml(feed) {
 
   if (phase === "PRE_MARKET") {
     const cues = giftCues(feed.news);
-    if (cues) {
-      lines.push("<b>Prior EOD / GIFT cues</b>", cues, "");
-    }
-    lines.push(
-      "<b>Guardrail</b>",
-      "Follow the 5-Minute Opening Rule. Mark trap zones before the open and do not chase the first candle into an unbroken Call/Put wall.",
-    );
-  } else if (phase === "POST_MARKET") {
-    lines.push(
-      "<b>EOD settlement vs Max Pain</b>",
-      `Nifty spot ${fmtNum(alert.nifty?.spot)} vs Max Pain ${alert.nifty?.maxPain ?? "—"}`,
-      `Bank Nifty spot ${fmtNum(alert.banknifty?.spot)} vs Max Pain ${alert.banknifty?.maxPain ?? "—"}`,
-      `Final PCR — Nifty ${fmtNum(alert.nifty?.pcr)} | Bank Nifty ${fmtNum(alert.banknifty?.pcr)}`,
-      "",
-      "Log today's observation, thesis, and lessons in the Opening Bias Log.",
-    );
-  } else {
-    lines.push(
-      "<b>Guardrail</b>",
-      "Do not chase price into an unbroken Call Wall (resistance) or Put Wall (support). Wait for acceptance beyond the wall or a confirmed OI unwind.",
-    );
+    if (cues) lines.push("🌐 <b>Cues</b>", cues, "");
   }
 
-  lines.push("", `<a href="${PAGE_URL}">Open Opening Bias Log</a>`);
+  lines.push(
+    `🛡 <b>Guardrail:</b> ${esc(PHASE_GUARDRAILS[phase])}`,
+    `🔗 <a href="${esc(PAGE_URL)}">Open Bias Log</a>`,
+  );
   return lines.join("\n");
 }
 
@@ -676,8 +787,18 @@ export async function runUpdateFeed(options = {}) {
 const isDirectRun = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isDirectRun) {
   const dryRun = process.argv.includes("--dry-run");
+  const force = process.argv.includes("--force");
+  if (!dryRun && !force && !isWithinAlertWindow()) {
+    console.log(`Outside 09:00–15:52 IST alert window (${istTimeLabel()}); skipping. Use --force to run anyway.`);
+    process.exit(0);
+  }
   runUpdateFeed({ dryRun })
-    .then(({ result }) => {
+    .then(({ feed, result }) => {
+      if (dryRun && result.fno) {
+        console.log("--- Telegram preview (not sent) ---");
+        console.log(buildTelegramHtml(feed));
+        console.log("-----------------------------------");
+      }
       console.log(JSON.stringify(result, null, 2));
     })
     .catch((err) => {

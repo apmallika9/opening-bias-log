@@ -261,6 +261,20 @@
       background: rgba(239, 68, 68, 0.2);
       color: #f87171;
     }
+    .fno-bias { margin-bottom: 8px; }
+    .fno-bias .badge { margin-left: 0; font-size: 0.8rem; }
+    .badge-bias-ce {
+      background: rgba(34, 197, 94, 0.18);
+      color: var(--ok);
+    }
+    .badge-bias-pe {
+      background: rgba(239, 68, 68, 0.2);
+      color: #f87171;
+    }
+    .badge-bias-neutral {
+      background: rgba(245, 158, 11, 0.2);
+      color: var(--warn);
+    }
     .fno-tools {
       display: flex;
       flex-wrap: wrap;
@@ -708,8 +722,17 @@
       return clock.mins >= (9 * 60 + 15) && clock.mins <= (15 * 60 + 30);
     }
 
-    function formatOi(n) {
-      return Number.isFinite(Number(n)) ? Number(n).toLocaleString("en-IN") : "—";
+    function formatOi(n, signed = false) {
+      const v = Number(n);
+      if (n === null || n === undefined || !Number.isFinite(v)) return "—";
+      const abs = Math.abs(v);
+      const sign = v < 0 ? "-" : (signed && v > 0 ? "+" : "");
+      let body;
+      if (abs >= 1e7) body = `${(abs / 1e7).toFixed(2)} Cr`;
+      else if (abs >= 1e5) body = `${(abs / 1e5).toFixed(1)}L`;
+      else if (abs >= 1e3) body = `${(abs / 1e3).toFixed(1)}K`;
+      else body = String(Math.round(abs));
+      return `${sign}${body}`;
     }
 
     function formatNum(n, digits = 2) {
@@ -725,8 +748,29 @@
 
     function wallLabel(wall) {
       if (!wall) return "—";
-      const change = Number(wall.oiChange) || 0;
-      return `${wall.strike} · OI ${formatOi(wall.oi)} · Δ ${change > 0 ? "+" : ""}${formatOi(change)}`;
+      const change = wall.oiChange === null || wall.oiChange === undefined
+        ? ""
+        : ` · Δ ${formatOi(wall.oiChange, true)}`;
+      return `${wall.strike} · OI ${formatOi(wall.oi)}${change}`;
+    }
+
+    function renderBiasBadge(bias) {
+      if (!bias) return "";
+      const styles = {
+        CE: { emoji: "🟢", cls: "badge-bias-ce" },
+        PE: { emoji: "🔴", cls: "badge-bias-pe" },
+        NEUTRAL: { emoji: "🟡", cls: "badge-bias-neutral" },
+      };
+      const style = styles[bias.side] || styles.NEUTRAL;
+      const trigger = bias.side === "NEUTRAL" && bias.trigger
+        ? `<div class="fno-metric">${escapeHtml(bias.trigger)}</div>`
+        : "";
+      return `
+        <div class="fno-bias">
+          <span class="badge ${style.cls}">${style.emoji} Bias: ${escapeHtml(bias.label || bias.side)}</span>
+          ${trigger}
+        </div>
+      `;
     }
 
     function renderIndexCard(title, data) {
@@ -736,8 +780,9 @@
       return `
         <div class="fno-index">
           <h3>${title} · Exp ${escapeHtml(data.expiry || "—")}</h3>
+          ${renderBiasBadge(data.bias)}
           <div class="fno-metric">Spot: <strong>${formatNum(data.spot)}</strong> · Max Pain: <strong>${escapeHtml(String(data.maxPain ?? "—"))}</strong></div>
-          <div class="fno-metric">PCR: <strong>${formatNum(data.pcr)}</strong> · 30m Δ: <strong>${signedDelta(data.pcrDelta)}</strong></div>
+          <div class="fno-metric">PCR: <strong>${formatNum(data.pcr)}</strong> · 15m Δ: <strong>${signedDelta(data.pcrDelta)}</strong></div>
           <div class="fno-metric">Call Wall (Resistance): <strong>${escapeHtml(wallLabel(data.callWall))}</strong></div>
           <div class="fno-metric">Put Wall (Support): <strong>${escapeHtml(wallLabel(data.putWall))}</strong></div>
           <div class="fno-metric">OI Unwinding / Buildup: <strong>${escapeHtml(data.unwinding?.note || "—")}</strong></div>
@@ -750,8 +795,8 @@
       const updatedAt = feed?.updatedAt ? new Date(feed.updatedAt) : null;
       const ageMin = updatedAt ? (Date.now() - updatedAt.getTime()) / 60000 : null;
       let staleBadge = "";
-      if (isMarketHours() && ageMin !== null && ageMin > 35) {
-        const hot = ageMin > 70;
+      if (isMarketHours() && ageMin !== null && ageMin > 20) {
+        const hot = ageMin > 40;
         staleBadge = `<span class="badge ${hot ? "badge-stale-hot" : "badge-stale"}">Stale Data Warning · ${Math.round(ageMin)} min old</span>`;
       }
       const stamp = updatedAt
