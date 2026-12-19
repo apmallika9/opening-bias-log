@@ -1,0 +1,18 @@
+{
+  "name": "opening-bias-log",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node scripts/server.js",
+    "update-feed": "node scripts/update-feed.js",
+    "test-alert": "node scripts/update-feed.js --dry-run"
+  },
+  "dependencies": {
+    "dotenv": "^16.4.7",
+    "otpauth": "^9.3.6"
+  }
+}

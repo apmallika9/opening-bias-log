@@ -1,37 +1,17 @@
 {
-  "updatedAt": "2026-12-18T08:22:50.882Z",
+  "updatedAt": "2026-12-19T10:02:29.817Z",
   "news": [
     {
-      "tag": "India / GIFT",
-      "text": "Stock Market Prediction for Tomorrow: Market Holds, 18 Dec 2026"
+      "tag": "Macro / Rates",
+      "text": "India’s Direct Tax Collections Rise 12%, STT Jumps 55%"
     },
     {
       "tag": "India / GIFT",
-      "text": "Gift Nifty Signals Gap-Up Opening; Sensex, Nifty in Focus"
-    },
-    {
-      "tag": "India / GIFT",
-      "text": "Stocks to buy today: Pradip Halder bets on VA Tech Wabag, Kwality Wall's, Bluestone Jewellery, KRN Heat Exchanger"
-    },
-    {
-      "tag": "India / GIFT",
-      "text": "GIFT Nifty inches up, signals mildly positive start for Sensex, Nifty; Nasdaq soars, crude oil remains..."
+      "text": "Stock Market Prediction for Monday: Rebound Holds, 21 Dec 2026"
     },
     {
       "tag": "India / GIFT",
       "text": "Trade Setup for Today: Wall Street Surge and Asian Gains Set Positive Tone; GIFT Nifty Hints at Flat-to-Modest Open as of December 18, 2026"
-    },
-    {
-      "tag": "India / GIFT",
-      "text": "Stocks to watch: OYO, Tata Motors PV, IT sector, BSE & Adani Enterprises"
-    },
-    {
-      "tag": "India / GIFT",
-      "text": "Top stocks to watch today: Adani Ent, BSE, Paytm, Tata Motors PV, Shalimar Paints, Brigade Ent, and 8 others in focus"
-    },
-    {
-      "tag": "India / GIFT",
-      "text": "GIFT Nifty up 35 pts; IndiGo, OYO, Tata Steel, BSE, Atomberg, TMPV, Paytm among top stocks in focus"
     }
   ],
   "events": [
@@ -40,5 +20,307 @@
       "impact": "High",
       "title": "NSE Monthly F&O Expiry"
     }
-  ]
+  ],
+  "fnoAlert": {
+    "phase": "POST_MARKET",
+    "phaseLabel": "Post-Market Alert",
+    "istTime": "19 Dec 2026, 03:32 pm IST",
+    "indiaVix": 13.39,
+    "nifty": {
+      "expiry": "2026-12-22",
+      "spot": 25728.55,
+      "pcr": 1,
+      "pcrDelta": 0,
+      "maxPain": 25750,
+      "callWall": {
+        "strike": 26000,
+        "oi": 13262405,
+        "oiChange": 0
+      },
+      "putWall": {
+        "strike": 25000,
+        "oi": 12447110,
+        "oiChange": 0
+      },
+      "unwinding": {
+        "strike": 25600,
+        "type": "CE",
+        "oi": 4025060,
+        "oiChange": 0,
+        "signal": "FLAT",
+        "note": "No material ATM/near-OTM OI change versus the prior snapshot"
+      },
+      "snapshotDate": "2026-12-19",
+      "oiMap": {
+        "24750": {
+          "ce": 780,
+          "pe": 1614990
+        },
+        "24800": {
+          "ce": 33865,
+          "pe": 6659055
+        },
+        "24850": {
+          "ce": 1690,
+          "pe": 1797900
+        },
+        "24900": {
+          "ce": 22165,
+          "pe": 5493800
+        },
+        "24950": {
+          "ce": 9425,
+          "pe": 2534480
+        },
+        "25000": {
+          "ce": 261105,
+          "pe": 12447110
+        },
+        "25050": {
+          "ce": 13845,
+          "pe": 1739010
+        },
+        "25100": {
+          "ce": 39910,
+          "pe": 4854395
+        },
+        "25150": {
+          "ce": 25675,
+          "pe": 3097055
+        },
+        "25200": {
+          "ce": 122655,
+          "pe": 7338110
+        },
+        "25250": {
+          "ce": 51415,
+          "pe": 3498430
+        },
+        "25300": {
+          "ce": 183365,
+          "pe": 6819020
+        },
+        "25350": {
+          "ce": 94835,
+          "pe": 3485885
+        },
+        "25400": {
+          "ce": 312390,
+          "pe": 6583850
+        },
+        "25450": {
+          "ce": 317200,
+          "pe": 4814550
+        },
+        "25500": {
+          "ce": 2482740,
+          "pe": 9472580
+        },
+        "25550": {
+          "ce": 625495,
+          "pe": 4805970
+        },
+        "25600": {
+          "ce": 4025060,
+          "pe": 9513140
+        },
+        "25650": {
+          "ce": 1366755,
+          "pe": 3910660
+        },
+        "25700": {
+          "ce": 4737720,
+          "pe": 9554155
+        },
+        "25750": {
+          "ce": 3027700,
+          "pe": 4156750
+        },
+        "25800": {
+          "ce": 8910850,
+          "pe": 6432075
+        },
+        "25850": {
+          "ce": 4602715,
+          "pe": 1409720
+        },
+        "25900": {
+          "ce": 7860710,
+          "pe": 1781585
+        },
+        "25950": {
+          "ce": 3285945,
+          "pe": 422630
+        },
+        "26000": {
+          "ce": 13262405,
+          "pe": 2548780
+        },
+        "26050": {
+          "ce": 3034395,
+          "pe": 171275
+        },
+        "26100": {
+          "ce": 10475465,
+          "pe": 613665
+        },
+        "26150": {
+          "ce": 3342300,
+          "pe": 72410
+        },
+        "26200": {
+          "ce": 9022455,
+          "pe": 403715
+        },
+        "26250": {
+          "ce": 4130880,
+          "pe": 48035
+        },
+        "26300": {
+          "ce": 7138495,
+          "pe": 215930
+        },
+        "26350": {
+          "ce": 2703870,
+          "pe": 27755
+        },
+        "26400": {
+          "ce": 6697470,
+          "pe": 83720
+        },
+        "26450": {
+          "ce": 2295085,
+          "pe": 18785
+        },
+        "26500": {
+          "ce": 10629125,
+          "pe": 1102595
+        },
+        "26550": {
+          "ce": 2344095,
+          "pe": 31850
+        },
+        "26600": {
+          "ce": 5090410,
+          "pe": 36530
+        },
+        "26650": {
+          "ce": 1241045,
+          "pe": 4550
+        },
+        "26700": {
+          "ce": 5412745,
+          "pe": 14820
+        }
+      }
+    },
+    "banknifty": {
+      "expiry": "2026-12-29",
+      "spot": 63909.6,
+      "pcr": 0.91,
+      "pcrDelta": 0,
+      "maxPain": 64000,
+      "callWall": {
+        "strike": 64000,
+        "oi": 919920,
+        "oiChange": 0
+      },
+      "putWall": {
+        "strike": 63000,
+        "oi": 860040,
+        "oiChange": 0
+      },
+      "unwinding": {
+        "strike": 63600,
+        "type": "CE",
+        "oi": 102030,
+        "oiChange": 0,
+        "signal": "FLAT",
+        "note": "No material ATM/near-OTM OI change versus the prior snapshot"
+      },
+      "snapshotDate": "2026-12-19",
+      "oiMap": {
+        "63000": {
+          "ce": 415230,
+          "pe": 860040
+        },
+        "63100": {
+          "ce": 47520,
+          "pe": 99180
+        },
+        "63200": {
+          "ce": 49050,
+          "pe": 118440
+        },
+        "63300": {
+          "ce": 78300,
+          "pe": 144510
+        },
+        "63400": {
+          "ce": 87480,
+          "pe": 141240
+        },
+        "63500": {
+          "ce": 431190,
+          "pe": 528600
+        },
+        "63600": {
+          "ce": 102030,
+          "pe": 124350
+        },
+        "63700": {
+          "ce": 113280,
+          "pe": 125100
+        },
+        "63800": {
+          "ce": 139470,
+          "pe": 168780
+        },
+        "63900": {
+          "ce": 121110,
+          "pe": 134280
+        },
+        "64000": {
+          "ce": 919920,
+          "pe": 759240
+        },
+        "64100": {
+          "ce": 164790,
+          "pe": 103800
+        },
+        "64200": {
+          "ce": 172920,
+          "pe": 103920
+        },
+        "64300": {
+          "ce": 223950,
+          "pe": 102030
+        },
+        "64400": {
+          "ce": 216840,
+          "pe": 101400
+        },
+        "64500": {
+          "ce": 699360,
+          "pe": 310230
+        },
+        "64600": {
+          "ce": 212280,
+          "pe": 115650
+        },
+        "64700": {
+          "ce": 169080,
+          "pe": 70230
+        },
+        "64800": {
+          "ce": 150390,
+          "pe": 85890
+        },
+        "64900": {
+          "ce": 133110,
+          "pe": 43050
+        }
+      }
+    }
+  }
 }

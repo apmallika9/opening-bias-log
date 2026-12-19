@@ -21,8 +21,11 @@ jobs:
         with:
           node-version: "22"
 
+      - name: Install dependencies
+        run: npm install
+
       - name: Fetch overnight news and upcoming events
-        run: node scripts/update-feed.mjs
+        run: node scripts/update-feed.js
 
       - name: Commit updated market-feed.json
         run: |

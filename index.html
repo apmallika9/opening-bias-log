@@ -219,6 +219,61 @@
     .entry-actions { display: flex; gap: 8px; }
     .entry-actions button { padding: 4px 10px; font-size: 0.78rem; }
     .status-msg { font-size: 0.84rem; color: var(--ok); margin-left: 8px; }
+
+    .fno-banner {
+      background: linear-gradient(135deg, rgba(255, 106, 0, 0.16), rgba(14, 23, 38, 0.96));
+      border: 1px solid rgba(255, 106, 0, 0.45);
+      border-radius: 12px;
+      padding: 18px 20px;
+      margin-bottom: 20px;
+    }
+    .fno-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 14px;
+      margin-top: 12px;
+    }
+    @media (max-width: 820px) {
+      .fno-grid { grid-template-columns: 1fr; }
+    }
+    .fno-index {
+      background: rgba(7, 13, 22, 0.7);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px;
+    }
+    .fno-index h3 { font-size: 0.95rem; margin-bottom: 8px; }
+    .fno-metric { font-size: 0.86rem; color: var(--muted); margin-bottom: 4px; }
+    .fno-metric strong { color: var(--text); }
+    .badge {
+      display: inline-block;
+      font-size: 0.74rem;
+      font-weight: 700;
+      padding: 3px 8px;
+      border-radius: 999px;
+      margin-left: 8px;
+    }
+    .badge-stale {
+      background: rgba(245, 158, 11, 0.2);
+      color: var(--warn);
+    }
+    .badge-stale-hot {
+      background: rgba(239, 68, 68, 0.2);
+      color: #f87171;
+    }
+    .fno-tools {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 12px;
+      align-items: center;
+    }
+    .fno-tools input { max-width: 360px; }
+    .guardrail-note {
+      margin-top: 12px;
+      font-size: 0.88rem;
+      color: var(--muted);
+    }
   </style>
 </head>
 <body>
@@ -237,6 +292,22 @@
         <input type="file" id="import-file" accept="application/json" style="display:none;" />
       </div>
     </header>
+
+    <section class="fno-banner" id="fno-banner">
+      <div class="banner-top">
+        <span class="pill">Live F&amp;O Option Chain &amp; Guardrail Banner</span>
+        <span class="sub" id="fno-status">Waiting for market-feed.json</span>
+      </div>
+      <div id="fno-content">
+        <p class="sub">Live Nifty and Bank Nifty Max Pain, PCR, Call/Put walls, OI unwinding, and India VIX will appear here after the Railway feed syncs.</p>
+      </div>
+      <p class="guardrail-note" id="fno-guardrail">Guardrail: do not chase into an unbroken Call Wall (resistance) or Put Wall (support). Follow the 5-Minute Opening Rule and your trap zones.</p>
+      <div class="fno-tools">
+        <button type="button" id="btn-alerts">🔔 Enable Audio &amp; Desktop Alerts</button>
+        <input type="url" id="live-feed-url" placeholder="Optional Railway live endpoint, e.g. https://your-app.up.railway.app/market-feed.json" />
+        <button type="button" id="btn-save-feed-url">Save Live URL</button>
+      </div>
+    </section>
 
     <section class="banner" id="morning-brief">
       <div class="banner-top">
@@ -390,6 +461,8 @@
     const PLAYBOOK_KEY = "tenaxa_premarket_playbook_v1";
     const NEWS_KEY = "tenaxa_overnight_news_v1";
     const EVENTS_KEY = "tenaxa_upcoming_events_v1";
+    const LIVE_FEED_URL_KEY = "tenaxa_live_feed_url_v1";
+    const AUDIO_ALERTS_KEY = "tenaxa_audio_alerts_v1";
 
     const DEFAULT_PLAYBOOK = [
       "Options which are highly green today but at the end of the day close lower than their high/intraday peak often become green again tomorrow most of the times."
@@ -442,7 +515,16 @@
       eventImpact: document.getElementById("event-impact"),
       eventTitle: document.getElementById("event-title"),
       eventsList: document.getElementById("events-list"),
+      fnoStatus: document.getElementById("fno-status"),
+      fnoContent: document.getElementById("fno-content"),
+      fnoGuardrail: document.getElementById("fno-guardrail"),
+      btnAlerts: document.getElementById("btn-alerts"),
+      liveFeedUrl: document.getElementById("live-feed-url"),
+      btnSaveFeedUrl: document.getElementById("btn-save-feed-url"),
     };
+
+    let lastFeedUpdatedAt = null;
+    let audioAlertsEnabled = localStorage.getItem(AUDIO_ALERTS_KEY) === "1";
 
     function todayISO() {
       return new Date().toISOString().slice(0, 10);
@@ -602,17 +684,159 @@
       renderPlaybook();
     }
 
+    function liveFeedUrl() {
+      return (localStorage.getItem(LIVE_FEED_URL_KEY) || "").trim();
+    }
+
+    function istClock(date = new Date()) {
+      const parts = new Intl.DateTimeFormat("en-GB", {
+        timeZone: "Asia/Kolkata",
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: false,
+        weekday: "short",
+      }).formatToParts(date);
+      const hour = Number(parts.find((p) => p.type === "hour")?.value || 0);
+      const minute = Number(parts.find((p) => p.type === "minute")?.value || 0);
+      const weekday = parts.find((p) => p.type === "weekday")?.value || "";
+      return { hour, minute, weekday, mins: hour * 60 + minute };
+    }
+
+    function isMarketHours() {
+      const clock = istClock();
+      if (clock.weekday === "Sat" || clock.weekday === "Sun") return false;
+      return clock.mins >= (9 * 60 + 15) && clock.mins <= (15 * 60 + 30);
+    }
+
+    function formatOi(n) {
+      return Number.isFinite(Number(n)) ? Number(n).toLocaleString("en-IN") : "—";
+    }
+
+    function formatNum(n, digits = 2) {
+      return Number.isFinite(Number(n))
+        ? Number(n).toLocaleString("en-IN", { maximumFractionDigits: digits, minimumFractionDigits: digits })
+        : "—";
+    }
+
+    function signedDelta(n) {
+      const value = Number(n) || 0;
+      return `${value > 0 ? "+" : ""}${formatNum(value)}`;
+    }
+
+    function wallLabel(wall) {
+      if (!wall) return "—";
+      const change = Number(wall.oiChange) || 0;
+      return `${wall.strike} · OI ${formatOi(wall.oi)} · Δ ${change > 0 ? "+" : ""}${formatOi(change)}`;
+    }
+
+    function renderIndexCard(title, data) {
+      if (!data) {
+        return `<div class="fno-index"><h3>${title}</h3><p class="sub">No option-chain snapshot yet.</p></div>`;
+      }
+      return `
+        <div class="fno-index">
+          <h3>${title} · Exp ${escapeHtml(data.expiry || "—")}</h3>
+          <div class="fno-metric">Spot: <strong>${formatNum(data.spot)}</strong> · Max Pain: <strong>${escapeHtml(String(data.maxPain ?? "—"))}</strong></div>
+          <div class="fno-metric">PCR: <strong>${formatNum(data.pcr)}</strong> · 30m Δ: <strong>${signedDelta(data.pcrDelta)}</strong></div>
+          <div class="fno-metric">Call Wall (Resistance): <strong>${escapeHtml(wallLabel(data.callWall))}</strong></div>
+          <div class="fno-metric">Put Wall (Support): <strong>${escapeHtml(wallLabel(data.putWall))}</strong></div>
+          <div class="fno-metric">OI Unwinding / Buildup: <strong>${escapeHtml(data.unwinding?.note || "—")}</strong></div>
+        </div>
+      `;
+    }
+
+    function renderFnoBanner(feed) {
+      const alert = feed?.fnoAlert;
+      const updatedAt = feed?.updatedAt ? new Date(feed.updatedAt) : null;
+      const ageMin = updatedAt ? (Date.now() - updatedAt.getTime()) / 60000 : null;
+      let staleBadge = "";
+      if (isMarketHours() && ageMin !== null && ageMin > 35) {
+        const hot = ageMin > 70;
+        staleBadge = `<span class="badge ${hot ? "badge-stale-hot" : "badge-stale"}">Stale Data Warning · ${Math.round(ageMin)} min old</span>`;
+      }
+      const stamp = updatedAt
+        ? `${updatedAt.toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })} IST`
+        : "No timestamp";
+      els.fnoStatus.innerHTML = `${escapeHtml(alert?.phaseLabel || "F&O snapshot")} · ${escapeHtml(alert?.istTime || stamp)}${staleBadge}`;
+
+      if (!alert || !alert.nifty) {
+        els.fnoContent.innerHTML = '<p class="sub">Live Nifty and Bank Nifty Max Pain, PCR, Call/Put walls, OI unwinding, and India VIX will appear here after the Railway feed syncs.</p>';
+        return;
+      }
+
+      els.fnoContent.innerHTML = `
+        <div class="morning-grid">
+          <div class="morning-box">
+            <strong>India VIX</strong>
+            <div>${formatNum(alert.indiaVix)}</div>
+          </div>
+          <div class="morning-box">
+            <strong>Phase</strong>
+            <div>${escapeHtml(alert.phaseLabel || alert.phase || "—")}</div>
+          </div>
+        </div>
+        <div class="fno-grid">
+          ${renderIndexCard("NIFTY", alert.nifty)}
+          ${renderIndexCard("BANK NIFTY", alert.banknifty)}
+        </div>
+      `;
+
+      if (alert.phase === "PRE_MARKET") {
+        els.fnoGuardrail.textContent = "Guardrail: follow the 5-Minute Opening Rule and mark trap zones before the open. Do not chase the first candle into an unbroken Call/Put wall.";
+      } else if (alert.phase === "POST_MARKET") {
+        els.fnoGuardrail.textContent = "Post-market: compare EOD settlement with Max Pain, then log today's observation, thesis, and lessons.";
+      } else {
+        els.fnoGuardrail.textContent = "Guardrail: do not chase into an unbroken Call Wall (resistance) or Put Wall (support). Wait for acceptance beyond the wall or a confirmed OI unwind.";
+      }
+    }
+
+    function playChime() {
+      try {
+        const ctx = new (window.AudioContext || window.webkitAudioContext)();
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = "sine";
+        osc.frequency.value = 880;
+        gain.gain.value = 0.04;
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start();
+        gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.35);
+        osc.stop(ctx.currentTime + 0.36);
+      } catch {
+        // Autoplay policies can block audio until the toggle is used.
+      }
+    }
+
+    function notifyFeedUpdate(feed) {
+      if (!audioAlertsEnabled) return;
+      playChime();
+      if (window.Notification && Notification.permission === "granted") {
+        const phase = feed?.fnoAlert?.phaseLabel || "Market feed updated";
+        new Notification("Opening Bias Log", { body: `${phase} · live F&O snapshot refreshed` });
+      }
+    }
+
+    async function fetchFeedJson() {
+      const bust = `t=${Date.now()}`;
+      const remote = liveFeedUrl();
+      if (remote) {
+        try {
+          const remoteUrl = remote.includes("?") ? `${remote}&${bust}` : `${remote}?${bust}`;
+          const remoteRes = await fetch(remoteUrl, { cache: "no-store" });
+          if (remoteRes.ok) return remoteRes.json();
+        } catch {
+          // Fall back to the GitHub Pages copy.
+        }
+      }
+      const res = await fetch(`./market-feed.json?${bust}`, { cache: "no-store" });
+      if (!res.ok) throw new Error("feed unavailable");
+      return res.json();
+    }
+
     async function syncMarketFeed(showFeedback = false) {
       try {
-        const res = await fetch(`./market-feed.json?t=${Date.now()}`, { cache: "no-store" });
-        if (!res.ok) {
-          if (showFeedback) {
-            els.saveStatus.textContent = "No market-feed.json yet (manual mode active)";
-            setTimeout(() => { els.saveStatus.textContent = ""; }, 2500);
-          }
-          return;
-        }
-        const feed = await res.json();
+        const feed = await fetchFeedJson();
         if (Array.isArray(feed.news) && feed.news.length) {
           writeJsonKey(NEWS_KEY, feed.news);
         }
@@ -622,7 +846,11 @@
         if (feed.updatedAt && els.feedStatus) {
           els.feedStatus.textContent = `Feed synced: ${new Date(feed.updatedAt).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })} IST`;
         }
+        const isNewer = Boolean(feed.updatedAt && lastFeedUpdatedAt && feed.updatedAt !== lastFeedUpdatedAt);
+        renderFnoBanner(feed);
         refresh();
+        if (isNewer) notifyFeedUpdate(feed);
+        if (feed.updatedAt) lastFeedUpdatedAt = feed.updatedAt;
         if (showFeedback) {
           els.saveStatus.textContent = "Synced market-feed.json";
           setTimeout(() => { els.saveStatus.textContent = ""; }, 2500);
@@ -798,9 +1026,36 @@
       document.querySelectorAll(".rule-cb").forEach((cb) => { cb.checked = false; });
     });
 
+    function refreshAlertButton() {
+      els.btnAlerts.textContent = audioAlertsEnabled
+        ? "🔔 Audio & Desktop Alerts On"
+        : "🔔 Enable Audio & Desktop Alerts";
+    }
+
+    els.liveFeedUrl.value = liveFeedUrl();
+    refreshAlertButton();
+
+    els.btnSaveFeedUrl.addEventListener("click", () => {
+      const value = els.liveFeedUrl.value.trim();
+      if (value) localStorage.setItem(LIVE_FEED_URL_KEY, value);
+      else localStorage.removeItem(LIVE_FEED_URL_KEY);
+      syncMarketFeed(true);
+    });
+
+    els.btnAlerts.addEventListener("click", async () => {
+      audioAlertsEnabled = !audioAlertsEnabled;
+      localStorage.setItem(AUDIO_ALERTS_KEY, audioAlertsEnabled ? "1" : "0");
+      if (audioAlertsEnabled && window.Notification && Notification.permission === "default") {
+        try { await Notification.requestPermission(); } catch { /* ignore */ }
+      }
+      if (audioAlertsEnabled) playChime();
+      refreshAlertButton();
+    });
+
     resetForm();
     refresh();
     syncMarketFeed(false);
+    setInterval(() => syncMarketFeed(false), 60000);
   </script>
 </body>
 </html>
