@@ -318,6 +318,7 @@
       <p class="guardrail-note" id="fno-guardrail">Guardrail: do not chase into an unbroken Call Wall (resistance) or Put Wall (support). Follow the 5-Minute Opening Rule and your trap zones.</p>
       <div class="fno-tools">
         <button type="button" id="btn-trigger-live" class="btn-primary">⚡ Refresh Live Now</button>
+        <button type="button" id="btn-trigger-nightly">🌙 Run Nightly Prep</button>
         <button type="button" id="btn-alerts">🔔 Enable Audio &amp; Desktop Alerts</button>
         <input type="url" id="live-feed-url" placeholder="Optional feed URL override (defaults to ./market-feed.json on this domain)" />
         <button type="button" id="btn-save-feed-url">Save Live URL</button>
@@ -537,6 +538,7 @@
       fnoGuardrail: document.getElementById("fno-guardrail"),
       btnAlerts: document.getElementById("btn-alerts"),
       btnTriggerLive: document.getElementById("btn-trigger-live"),
+      btnTriggerNightly: document.getElementById("btn-trigger-nightly"),
       triggerStatus: document.getElementById("trigger-status"),
       liveFeedUrl: document.getElementById("live-feed-url"),
       btnSaveFeedUrl: document.getElementById("btn-save-feed-url"),
@@ -1144,19 +1146,19 @@
       refreshAlertButton();
     });
 
-    function triggerEndpointUrl() {
+    function endpointUrl(pathname) {
       const remote = liveFeedUrl();
       if (remote) {
         try {
-          return new URL("/trigger", remote).toString();
+          return new URL(pathname, remote).toString();
         } catch {
           // Fall back to same origin
         }
       }
-      return "./trigger";
+      return `.${pathname}`;
     }
 
-    els.btnTriggerLive.addEventListener("click", async () => {
+    async function runProtectedEndpoint({ button, pathname, pendingText, onSuccess }) {
       let secret = (localStorage.getItem(TRIGGER_SECRET_KEY) || "").trim();
       if (!secret) {
         const entered = window.prompt("Enter your Railway TRIGGER_SECRET (saved only in this browser):");
@@ -1165,10 +1167,10 @@
         localStorage.setItem(TRIGGER_SECRET_KEY, secret);
       }
 
-      els.btnTriggerLive.disabled = true;
-      els.triggerStatus.textContent = "Pulling live Kite F&O + sending Telegram...";
+      button.disabled = true;
+      els.triggerStatus.textContent = pendingText;
       try {
-        const res = await fetch(triggerEndpointUrl(), {
+        const res = await fetch(endpointUrl(pathname), {
           method: "POST",
           headers: { "x-trigger-secret": secret },
         });
@@ -1183,16 +1185,30 @@
           return;
         }
         await syncMarketFeed(false);
-        els.triggerStatus.textContent = data.result?.fno
-          ? "Live F&O refreshed + Telegram sent"
-          : `Feed refreshed (F&O skipped: ${data.result?.fnoError || "no data"})`;
+        els.triggerStatus.textContent = onSuccess(data.result || {});
         setTimeout(() => { els.triggerStatus.textContent = ""; }, 5000);
       } catch (err) {
         els.triggerStatus.textContent = `Network error: ${err.message}`;
       } finally {
-        els.btnTriggerLive.disabled = false;
+        button.disabled = false;
       }
-    });
+    }
+
+    els.btnTriggerLive.addEventListener("click", () => runProtectedEndpoint({
+      button: els.btnTriggerLive,
+      pathname: "/trigger",
+      pendingText: "Pulling live Kite F&O + sending Telegram...",
+      onSuccess: (r) => (r.fno
+        ? "Live F&O refreshed + Telegram sent"
+        : `Feed refreshed (F&O skipped: ${r.fnoError || "no data"})`),
+    }));
+
+    els.btnTriggerNightly.addEventListener("click", () => runProtectedEndpoint({
+      button: els.btnTriggerNightly,
+      pathname: "/nightly-prep",
+      pendingText: "Running Nightly F&O Prep + sending Telegram...",
+      onSuccess: (r) => `Nightly prep done (${r.gainers ?? 0} gainers, ${r.losers ?? 0} losers) + Telegram sent`,
+    }));
 
     resetForm();
     refresh();
