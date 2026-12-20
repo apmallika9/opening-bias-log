@@ -2,6 +2,7 @@ import { KiteTicker } from "kiteconnect";
 import { getKiteSession } from "./kite-auth.js";
 import { fetchQuotes } from "./kite-data.js";
 import { readFeed } from "./feed-store.js";
+import { getExecutorStatus, onLevelCross, subscribeExecutor } from "./order-executor.js";
 import { PAGE_URL, compactOi, esc, fmtNum, round2, sendTelegramMessages, signed, signedPct } from "./format.js";
 
 const NIFTY_KEY = "NSE:NIFTY 50";
@@ -126,6 +127,7 @@ export function getWatcherStatus() {
     effectiveLevels: effectiveLevels(),
     proximityPts: PROXIMITY_PTS,
     lastAlerts: state.lastAlerts,
+    executor: getExecutorStatus(),
     serverTimeIst: istClock().hms,
   };
 }
@@ -269,6 +271,12 @@ function checkLevels(price, prev) {
     // Claim the cooldown before the async alert so a burst of ticks can't double-send.
     cooldowns.set(key, Date.now());
     sendLevelAlert(side, level, event);
+    if (event === "crossed") {
+      onLevelCross({ side, level, spot: price }).catch((err) => {
+        state.lastError = `Order executor failed: ${err.message}`;
+        broadcast();
+      });
+    }
   }
 }
 
@@ -362,6 +370,7 @@ function reconcile() {
 }
 
 export function startWsWatcher() {
+  subscribeExecutor(broadcast);
   seedLastTickFromFeed();
   reconcile();
   setInterval(reconcile, SCHEDULER_INTERVAL_MS);

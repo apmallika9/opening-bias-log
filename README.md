@@ -87,6 +87,25 @@ Watch Above defaults to the Nifty near call wall (or the outer call wall) and Wa
 
 Saving levels (`POST /ws-watcher/levels`), resetting them (`POST /ws-watcher/levels/reset`), and pausing the ticker (`POST /ws-watcher/enabled`) need the `x-trigger-secret` header. Set `WS_WATCHER_ENABLED=false` to keep the ticker off by default.
 
+### Paper & live order execution (`scripts/order-executor.js`)
+
+A confirmed NIFTY level cross (not a "near" alert) creates a trade idea: BUY the ATM weekly NIFTY option, CE on a cross above Watch Above, PE on a cross below Watch Below. The order is LIMIT at option LTP + 1% (rounded up to the tick), product MIS. Ideas are only taken between 09:15 and 15:15 IST, and only up to the daily limit.
+
+- **PAPER** (the default, and what the server always boots into): the trade fills instantly at LTP in a simulated log, and Telegram gets a "📝 PAPER TRADE FILLED" message.
+- **LIVE**: the trade is only staged (`STAGED_AWAITING_CONFIRM`) for 3 minutes, and Telegram gets a "⚠️ LIVE ORDER STAGED" message. Nothing is sent to Kite until you click **✅ Confirm & Place Live Order** on `watch.html`. On confirm, the server re-quotes the option. If the premium moved more than 5%, it re-prices the order and asks you to confirm again; otherwise it places `POST /orders/regular`. Orders are at least 1 second apart, far below Kite's 10 orders per second.
+
+Limits: max orders per day (default 2, hard cap 5) and lots per order (default 1, hard cap 5), counted separately for paper and live. Daily state lives in `os.tmpdir()/order-exec-state.json` and resets each IST day. Exits are manual in Kite.
+
+Kite only accepts orders from the static IP registered in your Kite Connect app. On Railway, set `ZERO_IP_PROXY_URL` (`https://zeroip.snipy.in:8443`), `ZERO_IP_API_KEY`, and optionally `ZERO_IP_IPV6` (or `OUTBOUND_PROXY_URL` for a generic `http://user:pass@host:port` proxy). Only live order POSTs go through it, using `undici` `ProxyAgent`.
+
+Authenticated routes (`x-trigger-secret`):
+- `POST /orders/mode` with `{mode: "LIVE", confirm: "LIVE"}` or `{mode: "PAPER"}`
+- `POST /orders/settings` with `{maxOrdersPerDay, defaultLots}`
+- `POST /orders/confirm` with `{id}`
+- `POST /orders/cancel`
+
+Executor status is included in `/ws-watcher/status` and the SSE stream.
+
 ### Pre-open movers (9:11 AM IST)
 
 `npm run preopen-movers` runs once on weekdays at 9:11 AM IST, after NSE's pre-open session has settled and before the 9:15 bell. It quotes the same liquid stock futures' cash lines (`NSE:SYMBOL`), ranks the Top 5 gainers and losers by gap versus the previous close, tags each with last night's OI buildup, and saves the result as `fnoAlert.preOpenMovers`. It then sends a short 🌅 Telegram message.

@@ -14,6 +14,12 @@ import {
   setLevels,
   startWsWatcher,
 } from "./ws-watcher.js";
+import {
+  cancelStagedOrder,
+  confirmStagedOrder,
+  setExecutorSettings,
+  setMode,
+} from "./order-executor.js";
 
 dotenv.config();
 
@@ -104,6 +110,10 @@ const WATCHER_ACTIONS = {
   "/ws-watcher/levels": (body) => setLevels(body),
   "/ws-watcher/levels/reset": () => resetLevels(),
   "/ws-watcher/enabled": (body) => setEnabled(body.enabled),
+  "/orders/mode": (body) => { setMode(body.mode, body.confirm); return getWatcherStatus(); },
+  "/orders/settings": (body) => { setExecutorSettings(body); return getWatcherStatus(); },
+  "/orders/confirm": async (body) => { await confirmStagedOrder(body.id); return getWatcherStatus(); },
+  "/orders/cancel": () => { cancelStagedOrder(); return getWatcherStatus(); },
 };
 
 const server = http.createServer(async (req, res) => {
@@ -155,7 +165,7 @@ const server = http.createServer(async (req, res) => {
     }
     try {
       if (WATCHER_ACTIONS[url.pathname]) {
-        const status = WATCHER_ACTIONS[url.pathname](await readJsonBody(req));
+        const status = await WATCHER_ACTIONS[url.pathname](await readJsonBody(req));
         send(res, 200, { ok: true, status });
         return;
       }

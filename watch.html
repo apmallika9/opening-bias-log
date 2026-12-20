@@ -165,6 +165,30 @@
     }
     input[type="number"]:focus { outline: none; border-color: var(--accent); }
     .actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 12px; }
+    .exec-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 10px; }
+    .mode-badge { font-size: 0.78rem; font-weight: 800; padding: 3px 10px; border-radius: 999px; letter-spacing: 0.05em; }
+    .mode-paper { background: rgba(59, 130, 246, 0.2); color: #93c5fd; }
+    .mode-live { background: rgba(239, 68, 68, 0.25); color: var(--bad); }
+    .btn-danger { background: #b91c1c; border-color: #b91c1c; color: #fff; }
+    .btn-danger:hover { background: #dc2626; }
+    .btn-confirm { background: #15803d; border-color: #15803d; color: #fff; font-size: 0.95rem; padding: 10px 16px; }
+    .btn-confirm:hover { background: #16a34a; }
+    .exec-meta { display: flex; flex-wrap: wrap; gap: 14px; font-size: 0.86rem; color: var(--muted); margin-bottom: 10px; }
+    .exec-meta strong { color: var(--text); }
+    .exec-meta strong.pos { color: var(--ok); }
+    .exec-meta strong.neg { color: var(--bad); }
+    .staged {
+      border: 2px solid var(--warn);
+      background: rgba(245, 158, 11, 0.08);
+      border-radius: 10px;
+      padding: 12px 14px;
+      margin: 10px 0;
+    }
+    .staged-title { font-weight: 800; color: var(--warn); margin-bottom: 4px; }
+    .staged-order { font-size: 1.05rem; font-weight: 700; }
+    .inputs-sm { grid-template-columns: 1fr 1fr auto; align-items: end; }
+    .history div { font-size: 0.84rem; color: var(--muted); margin-bottom: 4px; }
+    .history strong { color: var(--text); }
     .alerts div { font-size: 0.86rem; color: var(--muted); margin-bottom: 4px; }
     .alerts strong { color: var(--text); }
   </style>
@@ -227,6 +251,46 @@
       <p class="sub" style="margin-top:10px;">Saved levels live in server memory and fall back to the OI walls after a redeploy.</p>
     </section>
 
+    <section class="card" id="exec-card">
+      <div class="exec-head">
+        <h2 style="margin:0;">Order Execution <span class="mode-badge mode-paper" id="mode-badge">PAPER</span></h2>
+        <button type="button" id="btn-mode">Switch to LIVE</button>
+      </div>
+      <div class="exec-meta">
+        <span>Live orders today <strong id="live-count">0/2</strong></span>
+        <span>Paper orders today <strong id="paper-count">0/2</strong></span>
+        <span>Order window <strong id="order-window">09:15–15:15 IST</strong></span>
+        <span>Static IP proxy <strong id="proxy-state">—</strong></span>
+      </div>
+      <p class="sub" id="exec-rule">PAPER: a confirmed level cross fills a simulated ATM option buy. LIVE: a cross only stages the order and you confirm it here.</p>
+
+      <div class="staged" id="staged" hidden>
+        <div class="staged-title">⚠️ Live order staged, awaiting your confirmation</div>
+        <div class="staged-order" id="staged-order"></div>
+        <div class="sub" id="staged-detail"></div>
+        <div class="actions">
+          <button type="button" class="btn-confirm" id="btn-confirm">✅ Confirm & Place Live Order</button>
+          <button type="button" id="btn-discard">✖ Discard</button>
+        </div>
+      </div>
+
+      <div class="inputs inputs-sm" style="margin-top:12px;">
+        <div>
+          <label for="input-max-orders">Max orders / day</label>
+          <input type="number" id="input-max-orders" min="1" max="5" step="1" />
+        </div>
+        <div>
+          <label for="input-lots">Lots per order</label>
+          <input type="number" id="input-lots" min="1" max="5" step="1" />
+        </div>
+        <button type="button" id="btn-exec-settings">Save Limits</button>
+      </div>
+      <div class="actions"><span class="sub" id="exec-status"></span></div>
+
+      <h2 style="margin-top:14px;">Order History</h2>
+      <div class="history" id="history"><div>No orders yet today.</div></div>
+    </section>
+
     <section class="card">
       <h2>Recent Level Alerts</h2>
       <div class="alerts" id="alerts"><div>No level alerts yet today.</div></div>
@@ -258,7 +322,24 @@
       btnEnabled: document.getElementById("btn-enabled"),
       actionStatus: document.getElementById("action-status"),
       alerts: document.getElementById("alerts"),
+      modeBadge: document.getElementById("mode-badge"),
+      btnMode: document.getElementById("btn-mode"),
+      liveCount: document.getElementById("live-count"),
+      paperCount: document.getElementById("paper-count"),
+      orderWindow: document.getElementById("order-window"),
+      proxyState: document.getElementById("proxy-state"),
+      staged: document.getElementById("staged"),
+      stagedOrder: document.getElementById("staged-order"),
+      stagedDetail: document.getElementById("staged-detail"),
+      btnConfirm: document.getElementById("btn-confirm"),
+      btnDiscard: document.getElementById("btn-discard"),
+      inputMaxOrders: document.getElementById("input-max-orders"),
+      inputLots: document.getElementById("input-lots"),
+      btnExecSettings: document.getElementById("btn-exec-settings"),
+      execStatus: document.getElementById("exec-status"),
+      history: document.getElementById("history"),
     };
+    let execInputsDirty = false;
 
     let lastShownPrice = null;
     let inputsDirty = false;
@@ -363,11 +444,62 @@
         : "<div>No level alerts yet today.</div>";
     }
 
+    function stagedSummary(o) {
+      return `BUY ${o.quantity} × ${o.tradingsymbol} (${o.lots} lot${o.lots > 1 ? "s" : ""}) · LIMIT ₹${fmt(o.limitPrice)}`;
+    }
+
+    function historyLine(h) {
+      const t = `<strong>${escapeHtml(h.timeIst || "")}</strong>`;
+      if (h.type === "MODE") return `<div>${t} · Mode switched to ${escapeHtml(h.mode)}</div>`;
+      if (h.type === "ERROR") return `<div>${t} · <span class="neg">${escapeHtml(h.mode)} order skipped: ${escapeHtml(h.error)}</span></div>`;
+      const labels = {
+        PAPER_FILLED: `📝 Paper filled @ ₹${fmt(h.fillPrice)}`,
+        LIVE_PLACED: `✅ Live placed · order ${escapeHtml(h.orderId)}`,
+        LIVE_REJECTED: `<span class="neg">❌ Live failed: ${escapeHtml(h.error)}</span>`,
+        DISCARDED: "✖ Discarded",
+        EXPIRED: "⌛ Expired unconfirmed",
+      };
+      return `<div>${t} · BUY ${h.quantity} × ${escapeHtml(h.tradingsymbol)} · ${labels[h.status] || escapeHtml(h.status)}</div>`;
+    }
+
+    function renderExecutor(s) {
+      const x = s.executor;
+      if (!x) return;
+      const live = x.mode === "LIVE";
+      els.modeBadge.textContent = x.mode;
+      els.modeBadge.className = `mode-badge ${live ? "mode-live" : "mode-paper"}`;
+      els.btnMode.textContent = live ? "Switch to PAPER" : "Switch to LIVE";
+      els.btnMode.className = live ? "" : "btn-danger";
+      els.liveCount.textContent = `${x.ordersPlacedToday}/${x.maxOrdersPerDay}`;
+      els.paperCount.textContent = `${x.paperOrdersToday}/${x.maxOrdersPerDay}`;
+      els.orderWindow.textContent = `${x.orderWindowIst} IST${x.inOrderWindow ? " · open" : " · closed"}`;
+      els.proxyState.textContent = x.proxyConfigured ? "configured" : "not set";
+      els.proxyState.className = x.proxyConfigured ? "pos" : (live ? "neg" : "");
+
+      const o = x.stagedOrder;
+      const pending = live && o && o.status === "STAGED_AWAITING_CONFIRM";
+      els.staged.hidden = !pending;
+      if (pending) {
+        const secsLeft = Math.max(0, Math.round((o.expiresAtMs - Date.now()) / 1000));
+        els.stagedOrder.textContent = stagedSummary(o);
+        els.stagedDetail.textContent = `Trigger: NIFTY crossed ${o.trigger?.side === "above" ? "above" : "below"} ${fmt(o.trigger?.level, 0)} at ${fmt(o.trigger?.spot)} · LTP ₹${fmt(o.ltp)} · staged ${o.createdIst} · expires in ${Math.floor(secsLeft / 60)}:${String(secsLeft % 60).padStart(2, "0")}`;
+        els.btnConfirm.dataset.id = o.id;
+      }
+
+      const focused = document.activeElement === els.inputMaxOrders || document.activeElement === els.inputLots;
+      if (!execInputsDirty && !focused) {
+        els.inputMaxOrders.value = x.maxOrdersPerDay;
+        els.inputLots.value = x.defaultLots;
+      }
+      els.history.innerHTML = x.history?.length ? x.history.map(historyLine).join("") : "<div>No orders yet today.</div>";
+    }
+
     function render(s) {
       latestStatus = s;
       renderConnection(s);
       renderTicker(s);
       renderAlerts(s);
+      renderExecutor(s);
     }
 
     async function poll() {
@@ -416,11 +548,11 @@
       return secret;
     }
 
-    async function postAction(path, body, button, doneText) {
+    async function postAction(path, body, button, doneText, statusEl = els.actionStatus) {
       const secret = getSecret();
       if (!secret) return;
       button.disabled = true;
-      els.actionStatus.textContent = "Saving…";
+      statusEl.textContent = "Saving…";
       try {
         const res = await fetch(path, {
           method: "POST",
@@ -429,20 +561,21 @@
         });
         if (res.status === 401) {
           localStorage.removeItem(TRIGGER_SECRET_KEY);
-          els.actionStatus.textContent = "Invalid TRIGGER_SECRET — cleared. Try again.";
+          statusEl.textContent = "Invalid TRIGGER_SECRET — cleared. Try again.";
           return;
         }
         const data = await res.json().catch(() => ({}));
         if (!res.ok || !data.ok) {
-          els.actionStatus.textContent = data.error || `Failed (${res.status})`;
+          statusEl.textContent = data.error || `Failed (${res.status})`;
           return;
         }
-        inputsDirty = false;
+        if (statusEl === els.actionStatus) inputsDirty = false;
+        else execInputsDirty = false;
         render(data.status);
-        els.actionStatus.textContent = doneText;
-        setTimeout(() => { els.actionStatus.textContent = ""; }, 3000);
+        statusEl.textContent = doneText;
+        setTimeout(() => { statusEl.textContent = ""; }, 4000);
       } catch (err) {
-        els.actionStatus.textContent = `Network error: ${err.message}`;
+        statusEl.textContent = `Network error: ${err.message}`;
       } finally {
         button.disabled = false;
       }
@@ -461,6 +594,32 @@
     els.btnEnabled.addEventListener("click", () => postAction("./ws-watcher/enabled", {
       enabled: !(latestStatus?.enabled ?? true),
     }, els.btnEnabled, latestStatus?.enabled ? "Ticker paused" : "Ticker resumed"));
+
+    els.inputMaxOrders.addEventListener("input", () => { execInputsDirty = true; });
+    els.inputLots.addEventListener("input", () => { execInputsDirty = true; });
+
+    els.btnMode.addEventListener("click", () => {
+      const goLive = latestStatus?.executor?.mode !== "LIVE";
+      if (goLive && !window.confirm("Switch to LIVE mode?\n\nLevel crosses will stage REAL Kite orders. Nothing is sent until you click \"Confirm & Place Live Order\". The server returns to PAPER on every restart.")) return;
+      postAction("./orders/mode", goLive ? { mode: "LIVE", confirm: "LIVE" } : { mode: "PAPER" },
+        els.btnMode, goLive ? "LIVE mode on" : "Back to PAPER", els.execStatus);
+    });
+
+    els.btnConfirm.addEventListener("click", () => {
+      const o = latestStatus?.executor?.stagedOrder;
+      if (!o) return;
+      if (!window.confirm(`Place this REAL order on Kite?\n\n${stagedSummary(o)}\nProduct MIS · limit is re-priced to LTP + 1% at send time.`)) return;
+      postAction("./orders/confirm", { id: els.btnConfirm.dataset.id }, els.btnConfirm, "Live order sent to Kite", els.execStatus);
+    });
+
+    els.btnDiscard.addEventListener("click", () => postAction("./orders/cancel", {}, els.btnDiscard, "Staged order discarded", els.execStatus));
+
+    els.btnExecSettings.addEventListener("click", () => postAction("./orders/settings", {
+      maxOrdersPerDay: Number(els.inputMaxOrders.value),
+      defaultLots: Number(els.inputLots.value),
+    }, els.btnExecSettings, "Limits saved", els.execStatus));
+
+    setInterval(() => { if (latestStatus) renderExecutor(latestStatus); }, 1000);
 
     poll();
     connectStream();
