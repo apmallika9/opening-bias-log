@@ -79,6 +79,14 @@ The bias needs 3 of 4 groups to agree, otherwise it is `NEUTRAL / NO TRADE`. A 6
 
 Every run sends two Telegram messages back to back. The first is the snapshot: VIX, heavyweights, and each index's option chain plus edge lines. The second is the trade plan, starting with `🎯 BIAS: CE` / `PE` / `NEUTRAL / NO TRADE`, and shows the suggested strike, entry trigger, target zone, hard stop-loss, and a one-line 4-edge summary. CE suggests the ITM strike just below spot and PE the strike just above (50-point steps for Nifty, 100 for Bank Nifty). NEUTRAL says "NONE — Stay Flat" and lists the breakout and breakdown strikes.
 
+### NIFTY 50 live watch (`/watch.html`)
+
+The web service holds one Kite WebSocket (`KiteTicker`, LTP mode) for `NSE:NIFTY 50` (token `256265`) from 09:15 to 15:30 IST on weekdays. It connects and disconnects on its own and needs no cron. The page streams ticks over `GET /ws-watcher/stream` (Server-Sent Events) and falls back to polling `GET /ws-watcher/status`.
+
+Watch Above defaults to the Nifty near call wall (or the outer call wall) and Watch Below to the near put wall (or the outer put wall). You can override both on the page; overrides live in server memory and reset to the OI walls on redeploy. When spot comes within ±10 points of a level, or crosses it, the server confirms with a REST quote and sends a Telegram alert, at most once per level every 15 minutes.
+
+Saving levels (`POST /ws-watcher/levels`), resetting them (`POST /ws-watcher/levels/reset`), and pausing the ticker (`POST /ws-watcher/enabled`) need the `x-trigger-secret` header. Set `WS_WATCHER_ENABLED=false` to keep the ticker off by default.
+
 ### Pre-open movers (9:11 AM IST)
 
 `npm run preopen-movers` runs once on weekdays at 9:11 AM IST, after NSE's pre-open session has settled and before the 9:15 bell. It quotes the same liquid stock futures' cash lines (`NSE:SYMBOL`), ranks the Top 5 gainers and losers by gap versus the previous close, tags each with last night's OI buildup, and saves the result as `fnoAlert.preOpenMovers`. It then sends a short 🌅 Telegram message.

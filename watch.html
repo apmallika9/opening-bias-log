@@ -1,0 +1,465 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>NIFTY 50 Live Watch</title>
+  <style>
+    :root {
+      --bg: #070d16;
+      --card: #0e1726;
+      --card-2: #132033;
+      --text: #f5f7fa;
+      --muted: #a6b3c7;
+      --accent: #ff6a00;
+      --accent-hover: #ff8229;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --bad: #f87171;
+      --border: rgba(255, 255, 255, 0.11);
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.55;
+      padding: 24px 16px 64px;
+    }
+    .wrap { max-width: 760px; margin: 0 auto; }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 20px;
+      padding-bottom: 14px;
+      border-bottom: 1px solid var(--border);
+    }
+    h1 { font-size: 1.4rem; }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    .sub { color: var(--muted); font-size: 0.9rem; }
+    button {
+      background: var(--card-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      padding: 8px 14px;
+      border-radius: 8px;
+      font-size: 0.88rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button:hover { border-color: var(--accent); }
+    button:disabled { opacity: 0.6; cursor: wait; }
+    .btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+    .btn-primary:hover { background: var(--accent-hover); }
+
+    .ticker {
+      background: linear-gradient(135deg, rgba(255, 106, 0, 0.14), rgba(14, 23, 38, 0.95));
+      border: 1px solid rgba(255, 106, 0, 0.4);
+      border-radius: 12px;
+      padding: 20px 22px;
+    }
+    .ticker-top {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+    }
+    .pill {
+      font-size: 0.78rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--accent);
+    }
+    .conn {
+      font-size: 0.74rem;
+      font-weight: 700;
+      padding: 3px 9px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.08);
+      color: var(--muted);
+    }
+    .conn-live { background: rgba(34, 197, 94, 0.18); color: var(--ok); }
+    .conn-warn { background: rgba(245, 158, 11, 0.2); color: var(--warn); }
+    .conn-bad { background: rgba(239, 68, 68, 0.2); color: var(--bad); }
+
+    .price-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      gap: 14px;
+      margin: 14px 0 4px;
+    }
+    .price {
+      font-size: 2.8rem;
+      font-weight: 800;
+      letter-spacing: -0.01em;
+      padding: 0 8px;
+      margin-left: -8px;
+      border-radius: 8px;
+      transition: background-color 0.6s ease;
+    }
+    .flash-up { background-color: rgba(34, 197, 94, 0.28); transition: none; }
+    .flash-down { background-color: rgba(239, 68, 68, 0.28); transition: none; }
+    .change { font-size: 1.1rem; font-weight: 700; }
+    .pos { color: var(--ok); }
+    .neg { color: var(--bad); }
+    .tick-time { color: var(--muted); font-size: 0.85rem; }
+
+    .levels {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+      margin-top: 16px;
+    }
+    @media (max-width: 600px) { .levels { grid-template-columns: 1fr; } }
+    .level {
+      background: rgba(7, 13, 22, 0.7);
+      border: 1px solid var(--border);
+      border-left-width: 4px;
+      border-radius: 8px;
+      padding: 12px 14px;
+    }
+    .level-above { border-left-color: var(--bad); }
+    .level-below { border-left-color: var(--ok); }
+    .level-near { box-shadow: 0 0 0 2px var(--warn); }
+    .level-label {
+      font-size: 0.7rem;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+    }
+    .level-value { font-size: 1.3rem; font-weight: 800; margin-top: 2px; }
+    .level-distance { font-size: 0.92rem; margin-top: 4px; }
+    .level-source { font-size: 0.74rem; color: var(--muted); margin-top: 2px; }
+
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px 18px;
+      margin-top: 16px;
+    }
+    .card h2 { font-size: 1rem; margin-bottom: 10px; }
+    .inputs {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+    }
+    @media (max-width: 600px) { .inputs { grid-template-columns: 1fr; } }
+    label { display: block; font-size: 0.82rem; color: var(--muted); margin-bottom: 4px; }
+    input[type="number"] {
+      width: 100%;
+      background: var(--card-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 9px 12px;
+      font-size: 1rem;
+      font-weight: 600;
+    }
+    input[type="number"]:focus { outline: none; border-color: var(--accent); }
+    .actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 12px; }
+    .alerts div { font-size: 0.86rem; color: var(--muted); margin-bottom: 4px; }
+    .alerts strong { color: var(--text); }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div>
+        <h1>NIFTY 50 Live Watch</h1>
+        <p class="sub">Live spot vs your Watch Above / Below levels · alerts within ±<span id="proximity">10</span> pts</p>
+      </div>
+      <a href="./">← Back to Bias Log</a>
+    </header>
+
+    <section class="ticker">
+      <div class="ticker-top">
+        <span class="pill">NIFTY 50 Live Ticker</span>
+        <span class="conn" id="conn">Connecting…</span>
+      </div>
+      <div class="price-row">
+        <span class="price" id="price">—</span>
+        <span class="change" id="change"></span>
+      </div>
+      <div class="tick-time" id="tick-time">Waiting for the first tick</div>
+
+      <div class="levels">
+        <div class="level level-above" id="level-above">
+          <div class="level-label">Watch Above (Resistance)</div>
+          <div class="level-value" id="above-value">—</div>
+          <div class="level-distance" id="above-distance"></div>
+          <div class="level-source" id="above-source"></div>
+        </div>
+        <div class="level level-below" id="level-below">
+          <div class="level-label">Watch Below (Support)</div>
+          <div class="level-value" id="below-value">—</div>
+          <div class="level-distance" id="below-distance"></div>
+          <div class="level-source" id="below-source"></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Watch Levels</h2>
+      <div class="inputs">
+        <div>
+          <label for="input-above">Nifty Watch Above</label>
+          <input type="number" id="input-above" step="0.05" min="0" inputmode="decimal" />
+        </div>
+        <div>
+          <label for="input-below">Nifty Watch Below</label>
+          <input type="number" id="input-below" step="0.05" min="0" inputmode="decimal" />
+        </div>
+      </div>
+      <div class="actions">
+        <button type="button" class="btn-primary" id="btn-save">Save Levels</button>
+        <button type="button" id="btn-reset">Reset to OI Walls</button>
+        <button type="button" id="btn-enabled">Pause Ticker</button>
+        <span class="sub" id="action-status"></span>
+      </div>
+      <p class="sub" style="margin-top:10px;">Saved levels live in server memory and fall back to the OI walls after a redeploy.</p>
+    </section>
+
+    <section class="card">
+      <h2>Recent Level Alerts</h2>
+      <div class="alerts" id="alerts"><div>No level alerts yet today.</div></div>
+    </section>
+  </div>
+
+  <script>
+    const TRIGGER_SECRET_KEY = "tenaxa_trigger_secret_v1";
+    const POLL_MS = 5000;
+
+    const els = {
+      conn: document.getElementById("conn"),
+      price: document.getElementById("price"),
+      change: document.getElementById("change"),
+      tickTime: document.getElementById("tick-time"),
+      proximity: document.getElementById("proximity"),
+      levelAbove: document.getElementById("level-above"),
+      levelBelow: document.getElementById("level-below"),
+      aboveValue: document.getElementById("above-value"),
+      belowValue: document.getElementById("below-value"),
+      aboveDistance: document.getElementById("above-distance"),
+      belowDistance: document.getElementById("below-distance"),
+      aboveSource: document.getElementById("above-source"),
+      belowSource: document.getElementById("below-source"),
+      inputAbove: document.getElementById("input-above"),
+      inputBelow: document.getElementById("input-below"),
+      btnSave: document.getElementById("btn-save"),
+      btnReset: document.getElementById("btn-reset"),
+      btnEnabled: document.getElementById("btn-enabled"),
+      actionStatus: document.getElementById("action-status"),
+      alerts: document.getElementById("alerts"),
+    };
+
+    let lastShownPrice = null;
+    let inputsDirty = false;
+    let latestStatus = null;
+    let pollTimer = null;
+
+    function isNum(n) {
+      return n !== null && n !== undefined && Number.isFinite(Number(n));
+    }
+
+    function fmt(n, digits = 2) {
+      return isNum(n)
+        ? Number(n).toLocaleString("en-IN", { minimumFractionDigits: digits, maximumFractionDigits: digits })
+        : "—";
+    }
+
+    function signed(n, digits = 2) {
+      if (!isNum(n)) return "—";
+      return `${Number(n) > 0 ? "+" : ""}${fmt(n, digits)}`;
+    }
+
+    function escapeHtml(str) {
+      return String(str ?? "").replace(/[&<>"']/g, (ch) => ({
+        "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+      }[ch]));
+    }
+
+    function renderConnection(s) {
+      let text = "Idle";
+      let cls = "";
+      if (!s.enabled) { text = "Paused"; cls = "conn-warn"; }
+      else if (s.connected) { text = "● Live"; cls = "conn-live"; }
+      else if (!s.inSession) { text = "Outside 09:15–15:30 IST"; cls = "conn-warn"; }
+      else if (s.status === "connecting" || s.status === "reconnecting") { text = "Connecting…"; cls = "conn-warn"; }
+      else if (s.status === "error") { text = "Error"; cls = "conn-bad"; }
+      els.conn.className = `conn ${cls}`;
+      els.conn.textContent = text;
+      els.conn.title = s.lastError || "";
+      els.btnEnabled.textContent = s.enabled ? "Pause Ticker" : "Resume Ticker";
+    }
+
+    function flashPrice(price) {
+      if (lastShownPrice !== null && price !== lastShownPrice) {
+        const cls = price > lastShownPrice ? "flash-up" : "flash-down";
+        els.price.classList.remove("flash-up", "flash-down");
+        void els.price.offsetWidth;
+        els.price.classList.add(cls);
+        setTimeout(() => els.price.classList.remove(cls), 120);
+      }
+      lastShownPrice = price;
+    }
+
+    function distanceText(distance, level, side) {
+      if (!isNum(distance) || !isNum(level)) return "";
+      const d = Number(distance);
+      if (d <= 0) {
+        return `<span class="${side === "above" ? "pos" : "neg"}">${side === "above" ? "Above" : "Below"} trigger by ${fmt(Math.abs(d), 1)} pts</span>`;
+      }
+      return `+${fmt(d, 1)} pts to ${fmt(level, 0)} trigger`;
+    }
+
+    function renderTicker(s) {
+      const t = s.liveTicks?.nifty;
+      const lv = s.effectiveLevels?.nifty || {};
+      els.proximity.textContent = s.proximityPts ?? 10;
+
+      if (t && isNum(t.lastPrice)) {
+        flashPrice(Number(t.lastPrice));
+        els.price.textContent = fmt(t.lastPrice);
+        const tone = Number(t.change) > 0 ? "pos" : Number(t.change) < 0 ? "neg" : "";
+        els.change.className = `change ${tone}`;
+        els.change.textContent = isNum(t.change) ? `${signed(t.change)} (${signed(t.changePct)}%)` : "";
+        els.tickTime.textContent = `Last tick ${t.tickTimeIst || "—"}${isNum(t.prevClose) ? ` · Prev close ${fmt(t.prevClose)}` : ""}`;
+      }
+
+      els.aboveValue.textContent = isNum(lv.above) ? fmt(lv.above, 0) : "—";
+      els.belowValue.textContent = isNum(lv.below) ? fmt(lv.below, 0) : "—";
+      els.aboveDistance.innerHTML = distanceText(t?.distanceToAbove, lv.above, "above");
+      els.belowDistance.innerHTML = distanceText(t?.distanceToBelow, lv.below, "below");
+      els.aboveSource.textContent = lv.source?.above === "custom" ? "Custom level" : "From OI call wall";
+      els.belowSource.textContent = lv.source?.below === "custom" ? "Custom level" : "From OI put wall";
+
+      const prox = Number(s.proximityPts ?? 10);
+      els.levelAbove.classList.toggle("level-near", isNum(t?.distanceToAbove) && Math.abs(t.distanceToAbove) <= prox);
+      els.levelBelow.classList.toggle("level-near", isNum(t?.distanceToBelow) && Math.abs(t.distanceToBelow) <= prox);
+
+      const focused = document.activeElement === els.inputAbove || document.activeElement === els.inputBelow;
+      if (!inputsDirty && !focused) {
+        els.inputAbove.value = isNum(lv.above) ? lv.above : "";
+        els.inputBelow.value = isNum(lv.below) ? lv.below : "";
+      }
+    }
+
+    function renderAlerts(s) {
+      const alerts = s.lastAlerts || [];
+      els.alerts.innerHTML = alerts.length
+        ? alerts.map((a) => `<div><strong>${escapeHtml(a.timeIst)}</strong> · ${a.event === "crossed" ? "Crossed" : "Near"} ${a.side === "above" ? "Watch Above" : "Watch Below"} ${fmt(a.level, 0)} · spot ${fmt(a.spot)}</div>`).join("")
+        : "<div>No level alerts yet today.</div>";
+    }
+
+    function render(s) {
+      latestStatus = s;
+      renderConnection(s);
+      renderTicker(s);
+      renderAlerts(s);
+    }
+
+    async function poll() {
+      try {
+        const res = await fetch("./ws-watcher/status", { cache: "no-store" });
+        if (res.ok) render(await res.json());
+      } catch {
+        els.conn.className = "conn conn-bad";
+        els.conn.textContent = "Server unreachable";
+      }
+    }
+
+    function startPolling() {
+      if (pollTimer) return;
+      poll();
+      pollTimer = setInterval(poll, POLL_MS);
+    }
+
+    function stopPolling() {
+      clearInterval(pollTimer);
+      pollTimer = null;
+    }
+
+    function connectStream() {
+      if (!window.EventSource) {
+        startPolling();
+        return;
+      }
+      const source = new EventSource("./ws-watcher/stream");
+      source.onopen = stopPolling;
+      source.onmessage = (event) => {
+        try { render(JSON.parse(event.data)); } catch { /* ignore malformed frame */ }
+      };
+      // EventSource retries on its own; poll meanwhile so the card keeps updating.
+      source.onerror = startPolling;
+    }
+
+    function getSecret() {
+      let secret = (localStorage.getItem(TRIGGER_SECRET_KEY) || "").trim();
+      if (!secret) {
+        const entered = window.prompt("Enter your Railway TRIGGER_SECRET (saved only in this browser):");
+        if (!entered || !entered.trim()) return null;
+        secret = entered.trim();
+        localStorage.setItem(TRIGGER_SECRET_KEY, secret);
+      }
+      return secret;
+    }
+
+    async function postAction(path, body, button, doneText) {
+      const secret = getSecret();
+      if (!secret) return;
+      button.disabled = true;
+      els.actionStatus.textContent = "Saving…";
+      try {
+        const res = await fetch(path, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "x-trigger-secret": secret },
+          body: JSON.stringify(body || {}),
+        });
+        if (res.status === 401) {
+          localStorage.removeItem(TRIGGER_SECRET_KEY);
+          els.actionStatus.textContent = "Invalid TRIGGER_SECRET — cleared. Try again.";
+          return;
+        }
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.ok) {
+          els.actionStatus.textContent = data.error || `Failed (${res.status})`;
+          return;
+        }
+        inputsDirty = false;
+        render(data.status);
+        els.actionStatus.textContent = doneText;
+        setTimeout(() => { els.actionStatus.textContent = ""; }, 3000);
+      } catch (err) {
+        els.actionStatus.textContent = `Network error: ${err.message}`;
+      } finally {
+        button.disabled = false;
+      }
+    }
+
+    els.inputAbove.addEventListener("input", () => { inputsDirty = true; });
+    els.inputBelow.addEventListener("input", () => { inputsDirty = true; });
+
+    els.btnSave.addEventListener("click", () => postAction("./ws-watcher/levels", {
+      above: els.inputAbove.value === "" ? null : Number(els.inputAbove.value),
+      below: els.inputBelow.value === "" ? null : Number(els.inputBelow.value),
+    }, els.btnSave, "Levels saved"));
+
+    els.btnReset.addEventListener("click", () => postAction("./ws-watcher/levels/reset", {}, els.btnReset, "Reset to OI walls"));
+
+    els.btnEnabled.addEventListener("click", () => postAction("./ws-watcher/enabled", {
+      enabled: !(latestStatus?.enabled ?? true),
+    }, els.btnEnabled, latestStatus?.enabled ? "Ticker paused" : "Ticker resumed"));
+
+    poll();
+    connectStream();
+  </script>
+</body>
+</html>

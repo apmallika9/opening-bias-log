@@ -1,0 +1,313 @@
+import { KiteTicker } from "kiteconnect";
+import { getKiteSession } from "./kite-auth.js";
+import { fetchQuotes } from "./kite-data.js";
+import { readFeed } from "./feed-store.js";
+import { PAGE_URL, esc, fmtNum, round2, sendTelegramMessages, signed, signedPct } from "./format.js";
+
+const NIFTY_KEY = "NSE:NIFTY 50";
+const NIFTY_TOKEN = 256265;
+const SESSION_START_MINS = 9 * 60 + 15;
+const SESSION_END_MINS = 15 * 60 + 30;
+const PROXIMITY_PTS = 10;
+const ALERT_COOLDOWN_MS = 15 * 60 * 1000;
+const SCHEDULER_INTERVAL_MS = 30 * 1000;
+const FEED_LEVELS_TTL_MS = 60 * 1000;
+const SSE_HEARTBEAT_MS = 25 * 1000;
+
+const state = {
+  enabled: process.env.WS_WATCHER_ENABLED !== "false",
+  connected: false,
+  status: "idle",
+  lastError: null,
+  prevClose: null,
+  liveTicks: { nifty: null },
+  customLevels: { nifty: { above: null, below: null } },
+  lastAlerts: [],
+};
+
+let ticker = null;
+let connecting = false;
+let lastPrice = null;
+let feedLevelsCache = { at: 0, above: null, below: null };
+const cooldowns = new Map();
+const sseClients = new Set();
+
+function istClock(date = new Date()) {
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Kolkata",
+    weekday: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  }).formatToParts(date);
+  const get = (type) => parts.find((p) => p.type === type)?.value || "";
+  const hour = Number(get("hour")) % 24;
+  return {
+    weekday: get("weekday"),
+    minutes: hour * 60 + Number(get("minute")),
+    hms: `${String(hour).padStart(2, "0")}:${get("minute")}:${get("second")} IST`,
+  };
+}
+
+function inSession(date = new Date()) {
+  const { weekday, minutes } = istClock(date);
+  if (weekday === "Sat" || weekday === "Sun") return false;
+  return minutes >= SESSION_START_MINS && minutes <= SESSION_END_MINS;
+}
+
+function feedLevels() {
+  if (Date.now() - feedLevelsCache.at < FEED_LEVELS_TTL_MS) return feedLevelsCache;
+  const nifty = readFeed().fnoAlert?.nifty;
+  feedLevelsCache = {
+    at: Date.now(),
+    above: nifty?.nearCallWall?.strike ?? nifty?.callWall?.strike ?? null,
+    below: nifty?.nearPutWall?.strike ?? nifty?.putWall?.strike ?? null,
+  };
+  return feedLevelsCache;
+}
+
+function effectiveLevels() {
+  const custom = state.customLevels.nifty;
+  const oi = feedLevels();
+  return {
+    nifty: {
+      above: custom.above ?? oi.above,
+      below: custom.below ?? oi.below,
+      source: {
+        above: custom.above !== null ? "custom" : "oi-wall",
+        below: custom.below !== null ? "custom" : "oi-wall",
+      },
+      oiWalls: { above: oi.above, below: oi.below },
+    },
+  };
+}
+
+export function getWatcherStatus() {
+  return {
+    enabled: state.enabled,
+    connected: state.connected,
+    inSession: inSession(),
+    status: state.status,
+    lastError: state.lastError,
+    liveTicks: state.liveTicks,
+    customLevels: state.customLevels,
+    effectiveLevels: effectiveLevels(),
+    proximityPts: PROXIMITY_PTS,
+    lastAlerts: state.lastAlerts,
+    serverTimeIst: istClock().hms,
+  };
+}
+
+function broadcast() {
+  if (!sseClients.size) return;
+  const payload = `data: ${JSON.stringify(getWatcherStatus())}\n\n`;
+  for (const res of sseClients) res.write(payload);
+}
+
+export function addSseClient(req, res) {
+  res.writeHead(200, {
+    "Content-Type": "text/event-stream",
+    "Cache-Control": "no-cache",
+    Connection: "keep-alive",
+    "Access-Control-Allow-Origin": "*",
+  });
+  res.write(`data: ${JSON.stringify(getWatcherStatus())}\n\n`);
+  sseClients.add(res);
+  // Railway's proxy closes idle connections, so keep the stream warm between ticks.
+  const heartbeat = setInterval(() => res.write(": ping\n\n"), SSE_HEARTBEAT_MS);
+  req.on("close", () => {
+    clearInterval(heartbeat);
+    sseClients.delete(res);
+  });
+}
+
+function parseLevel(value) {
+  if (value === null || value === undefined || value === "") return null;
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? round2(n) : undefined;
+}
+
+export function setLevels({ above, below }) {
+  const a = parseLevel(above);
+  const b = parseLevel(below);
+  if (a === undefined || b === undefined) throw new Error("Levels must be positive numbers");
+  if (a !== null && b !== null && a <= b) throw new Error("Watch Above must be higher than Watch Below");
+  state.customLevels.nifty = { above: a, below: b };
+  broadcast();
+  return getWatcherStatus();
+}
+
+export function resetLevels() {
+  state.customLevels.nifty = { above: null, below: null };
+  feedLevelsCache.at = 0;
+  broadcast();
+  return getWatcherStatus();
+}
+
+export function setEnabled(enabled) {
+  state.enabled = Boolean(enabled);
+  if (!state.enabled) stopTicker("disabled");
+  else reconcile();
+  broadcast();
+  return getWatcherStatus();
+}
+
+/* ---------- Level proximity alerts ---------- */
+
+function proximityEvent(price, prev, level, side) {
+  if (!level) return null;
+  const crossed = prev !== null && (
+    side === "above" ? prev < level && price >= level : prev > level && price <= level
+  );
+  if (crossed) return "crossed";
+  return Math.abs(price - level) <= PROXIMITY_PTS ? "near" : null;
+}
+
+async function sendLevelAlert(side, level, event) {
+  const label = side === "above" ? "Watch Above (Resistance)" : "Watch Below (Support)";
+  try {
+    const session = await getKiteSession();
+    const quote = (await fetchQuotes(session, [NIFTY_KEY]))[NIFTY_KEY] || {};
+    const spot = Number(quote.last_price) || lastPrice;
+    const prevClose = Number(quote.ohlc?.close) || state.prevClose;
+    const change = prevClose ? spot - prevClose : null;
+    const distance = round2(Math.abs(spot - level));
+    const action = event === "crossed"
+      ? `crossed ${side === "above" ? "above" : "below"}`
+      : `is ${fmtNum(distance, 1)} pts from`;
+    const watchUrl = new URL("watch.html", PAGE_URL.endsWith("/") ? PAGE_URL : `${PAGE_URL}/`).toString();
+    const lines = [
+      `<b>🎯 NIFTY 50 LEVEL ${event === "crossed" ? "CROSSED" : "WATCH"}</b>`,
+      `Spot <b>${fmtNum(spot)}</b> ${action} ${esc(label)} <b>${fmtNum(level, 0)}</b>`,
+      `Change ${signed(change)} (${signedPct(prevClose ? (change / prevClose) * 100 : null)}) · ${istClock().hms}`,
+    ];
+    if (quote.ohlc?.high && quote.ohlc?.low) {
+      lines.push(`Day range ${fmtNum(quote.ohlc.low)} – ${fmtNum(quote.ohlc.high)}`);
+    }
+    lines.push(`🔗 <a href="${esc(watchUrl)}">Open Live Watch</a>`);
+    await sendTelegramMessages([lines.join("\n")]);
+    state.lastAlerts = [
+      { side, level, event, spot: round2(spot), timeIst: istClock().hms, at: new Date().toISOString() },
+      ...state.lastAlerts,
+    ].slice(0, 10);
+    broadcast();
+  } catch (err) {
+    state.lastError = `Level alert failed: ${err.message}`;
+    console.warn(state.lastError);
+  }
+}
+
+function checkLevels(price, prev) {
+  const { above, below } = effectiveLevels().nifty;
+  for (const [side, level] of [["above", above], ["below", below]]) {
+    const event = proximityEvent(price, prev, level, side);
+    if (!event) continue;
+    const key = `${side}:${level}`;
+    if (Date.now() - (cooldowns.get(key) || 0) < ALERT_COOLDOWN_MS) continue;
+    // Claim the cooldown before the async alert so a burst of ticks can't double-send.
+    cooldowns.set(key, Date.now());
+    sendLevelAlert(side, level, event);
+  }
+}
+
+/* ---------- Ticker lifecycle ---------- */
+
+function onTicks(ticks) {
+  const tick = ticks.find((t) => t.instrument_token === NIFTY_TOKEN);
+  const price = Number(tick?.last_price);
+  if (!(price > 0)) return;
+
+  const { above, below } = effectiveLevels().nifty;
+  const prevClose = state.prevClose;
+  const change = prevClose ? round2(price - prevClose) : null;
+  state.liveTicks.nifty = {
+    lastPrice: round2(price),
+    prevClose,
+    change,
+    changePct: prevClose ? round2((change / prevClose) * 100) : null,
+    tickTimeIst: istClock().hms,
+    distanceToAbove: above ? round2(above - price) : null,
+    distanceToBelow: below ? round2(price - below) : null,
+  };
+
+  const prev = lastPrice;
+  lastPrice = price;
+  checkLevels(price, prev);
+  broadcast();
+}
+
+async function startTicker() {
+  if (ticker || connecting) return;
+  connecting = true;
+  state.status = "connecting";
+  broadcast();
+  try {
+    const session = await getKiteSession();
+    const quote = (await fetchQuotes(session, [NIFTY_KEY]))[NIFTY_KEY];
+    state.prevClose = Number(quote?.ohlc?.close) || null;
+
+    ticker = new KiteTicker({ api_key: session.apiKey, access_token: session.accessToken });
+    ticker.autoReconnect(true, 50, 5);
+    ticker.on("connect", () => {
+      state.connected = true;
+      state.status = "live";
+      state.lastError = null;
+      ticker.subscribe([NIFTY_TOKEN]);
+      ticker.setMode(ticker.modeLTP, [NIFTY_TOKEN]);
+      broadcast();
+    });
+    ticker.on("ticks", onTicks);
+    ticker.on("reconnect", () => {
+      state.connected = false;
+      state.status = "reconnecting";
+      broadcast();
+    });
+    ticker.on("disconnect", () => {
+      state.connected = false;
+      broadcast();
+    });
+    ticker.on("error", (err) => {
+      state.lastError = `Ticker error: ${err?.message || err}`;
+      broadcast();
+    });
+    ticker.on("noreconnect", () => {
+      state.lastError = "Ticker gave up reconnecting; scheduler will retry";
+      stopTicker("error");
+    });
+    ticker.connect();
+  } catch (err) {
+    state.lastError = `Ticker start failed: ${err.message}`;
+    state.status = "error";
+    ticker = null;
+    broadcast();
+  } finally {
+    connecting = false;
+  }
+}
+
+function stopTicker(status) {
+  if (ticker) {
+    try { ticker.disconnect(); } catch { /* already closed */ }
+  }
+  ticker = null;
+  lastPrice = null;
+  state.connected = false;
+  state.status = status;
+  broadcast();
+}
+
+function reconcile() {
+  const shouldRun = state.enabled && inSession();
+  if (shouldRun && !ticker) startTicker();
+  else if (!shouldRun && ticker) stopTicker(state.enabled ? "outside-session" : "disabled");
+  else if (!shouldRun && state.status !== "outside-session" && state.status !== "disabled") {
+    state.status = state.enabled ? "outside-session" : "disabled";
+    broadcast();
+  }
+}
+
+export function startWsWatcher() {
+  reconcile();
+  setInterval(reconcile, SCHEDULER_INTERVAL_MS);
+}

@@ -6,11 +6,25 @@ import { FEED_PATH, ROOT } from "./feed-store.js";
 import { runNightlyPrep } from "./nightly-prep.js";
 import { runPreOpenMovers } from "./preopen-movers.js";
 import { runUpdateFeed } from "./update-feed.js";
+import {
+  addSseClient,
+  getWatcherStatus,
+  resetLevels,
+  setEnabled,
+  setLevels,
+  startWsWatcher,
+} from "./ws-watcher.js";
 
 dotenv.config();
 
-const INDEX_PATH = path.join(ROOT, "index.html");
+const PAGES = {
+  "/": "index.html",
+  "/index.html": "index.html",
+  "/watch": "watch.html",
+  "/watch.html": "watch.html",
+};
 const PORT = Number(process.env.PORT) || 3000;
+const MAX_BODY_BYTES = 10 * 1024;
 
 // Both jobs rewrite market-feed.json, so they run one at a time; repeat calls join the in-flight run.
 const inFlight = new Map();
@@ -38,6 +52,36 @@ function send(res, status, body, headers = {}) {
   res.end(payload);
 }
 
+function authorized(req) {
+  const secret = process.env.TRIGGER_SECRET;
+  return Boolean(secret) && req.headers["x-trigger-secret"] === secret;
+}
+
+function readJsonBody(req) {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks = [];
+    req.on("data", (chunk) => {
+      size += chunk.length;
+      if (size > MAX_BODY_BYTES) {
+        reject(new Error("Request body too large"));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("end", () => {
+      const text = Buffer.concat(chunks).toString("utf8");
+      try {
+        resolve(text ? JSON.parse(text) : {});
+      } catch {
+        reject(new Error("Invalid JSON body"));
+      }
+    });
+    req.on("error", reject);
+  });
+}
+
 function runJob(name, job) {
   if (inFlight.has(name)) return inFlight.get(name);
   const run = jobQueue
@@ -56,6 +100,12 @@ const JOBS = {
   "/preopen-movers": ({ force }) => runJob("preopen-movers", () => runPreOpenMovers({ dryRun: false, force })),
 };
 
+const WATCHER_ACTIONS = {
+  "/ws-watcher/levels": (body) => setLevels(body),
+  "/ws-watcher/levels/reset": () => resetLevels(),
+  "/ws-watcher/enabled": (body) => setEnabled(body.enabled),
+};
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
 
@@ -64,16 +114,16 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
-  if (req.method === "GET" && (url.pathname === "/" || url.pathname === "/index.html")) {
+  if (req.method === "GET" && PAGES[url.pathname]) {
     try {
-      const html = fs.readFileSync(INDEX_PATH, "utf8");
+      const html = fs.readFileSync(path.join(ROOT, PAGES[url.pathname]), "utf8");
       res.writeHead(200, {
         "Content-Type": "text/html; charset=utf-8",
         "Cache-Control": "no-cache",
       });
       res.end(html);
     } catch {
-      send(res, 500, { ok: false, error: "index.html unavailable" });
+      send(res, 500, { ok: false, error: `${PAGES[url.pathname]} unavailable` });
     }
     return;
   }
@@ -88,17 +138,31 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
-  if (req.method === "POST" && JOBS[url.pathname]) {
-    const secret = process.env.TRIGGER_SECRET;
-    if (!secret || req.headers["x-trigger-secret"] !== secret) {
+  if (req.method === "GET" && url.pathname === "/ws-watcher/status") {
+    send(res, 200, getWatcherStatus());
+    return;
+  }
+
+  if (req.method === "GET" && url.pathname === "/ws-watcher/stream") {
+    addSseClient(req, res);
+    return;
+  }
+
+  if (req.method === "POST" && (JOBS[url.pathname] || WATCHER_ACTIONS[url.pathname])) {
+    if (!authorized(req)) {
       send(res, 401, { ok: false, error: "unauthorized" });
       return;
     }
     try {
+      if (WATCHER_ACTIONS[url.pathname]) {
+        const status = WATCHER_ACTIONS[url.pathname](await readJsonBody(req));
+        send(res, 200, { ok: true, status });
+        return;
+      }
       const result = await JOBS[url.pathname]({ force: url.searchParams.get("force") === "1" });
       send(res, 200, { ok: true, result });
     } catch (err) {
-      send(res, 500, { ok: false, error: err.message });
+      send(res, WATCHER_ACTIONS[url.pathname] ? 400 : 500, { ok: false, error: err.message });
     }
     return;
   }
@@ -108,4 +172,5 @@ const server = http.createServer(async (req, res) => {
 
 server.listen(PORT, () => {
   console.log(`opening-bias-log server listening on ${PORT}`);
+  startWsWatcher();
 });
