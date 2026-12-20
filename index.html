@@ -275,6 +275,59 @@
       background: rgba(245, 158, 11, 0.2);
       color: var(--warn);
     }
+    /* Layout B: compact verdict cards (toggle with the 🧪 View button) */
+    .fnob-card {
+      background: rgba(7, 13, 22, 0.7);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .fnob-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+    .fnob-title { font-weight: 700; font-size: 1rem; }
+    .fnob-exp { color: var(--muted); font-size: 0.8rem; }
+    .fnob-spot { margin-left: auto; font-size: 1.25rem; font-weight: 700; }
+    .fnob-verdict {
+      border-left: 4px solid var(--muted);
+      border-radius: 8px;
+      padding: 10px 12px;
+      background: rgba(255, 255, 255, 0.03);
+    }
+    .fnob-ce { border-left-color: var(--ok); background: rgba(34, 197, 94, 0.08); }
+    .fnob-pe { border-left-color: #f87171; background: rgba(239, 68, 68, 0.08); }
+    .fnob-neutral { border-left-color: var(--warn); background: rgba(245, 158, 11, 0.08); }
+    .fnob-bias { font-weight: 800; font-size: 1.05rem; }
+    .fnob-bias small { font-weight: 500; color: var(--muted); font-size: 0.78rem; margin-left: 6px; }
+    .fnob-plan {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px 14px;
+      margin-top: 6px;
+      font-size: 0.84rem;
+      color: var(--muted);
+    }
+    .fnob-plan b { color: var(--text); font-weight: 600; }
+    .fnob-reason { margin-top: 6px; font-size: 0.78rem; color: var(--muted); }
+    .fnob-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px; }
+    .fnob-kpi { background: rgba(255, 255, 255, 0.03); border-radius: 8px; padding: 8px 10px; }
+    .fnob-kpi-label { font-size: 0.68rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+    .fnob-kpi-value { font-size: 1.05rem; font-weight: 700; margin-top: 2px; }
+    .fnob-kpi-sub { font-size: 0.74rem; color: var(--muted); margin-top: 2px; }
+    .fnob-pills { display: flex; flex-wrap: wrap; gap: 6px; }
+    .fnob-pill {
+      font-size: 0.76rem;
+      padding: 4px 9px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.06);
+      color: var(--muted);
+    }
+    .fnob-pill b { color: var(--text); font-weight: 600; }
+    .fnob-pos { color: var(--ok); }
+    .fnob-neg { color: #f87171; }
+    .fnob-pill.fnob-pos { background: rgba(34, 197, 94, 0.14); }
+    .fnob-pill.fnob-neg { background: rgba(239, 68, 68, 0.14); }
     .fno-tools {
       display: flex;
       flex-wrap: wrap;
@@ -300,7 +353,6 @@
       </div>
       <div class="toolbar">
         <button type="button" id="btn-new">+ New Entry</button>
-        <button type="button" id="btn-sync-feed">Sync market-feed.json</button>
         <button type="button" id="btn-export">Export JSON</button>
         <label class="file-btn" for="import-file">Import JSON</label>
         <input type="file" id="import-file" accept="application/json" style="display:none;" />
@@ -319,6 +371,7 @@
       <div class="fno-tools">
         <button type="button" id="btn-trigger-live" class="btn-primary">⚡ Refresh Live Now</button>
         <button type="button" id="btn-trigger-nightly">🌙 Run Nightly Prep</button>
+        <button type="button" id="btn-layout-toggle">🧪 View: A (classic)</button>
         <button type="button" id="btn-alerts">🔔 Enable Audio &amp; Desktop Alerts</button>
         <input type="url" id="live-feed-url" placeholder="Optional feed URL override (defaults to ./market-feed.json on this domain)" />
         <button type="button" id="btn-save-feed-url">Save Live URL</button>
@@ -516,7 +569,6 @@
       feedStatus: document.getElementById("feed-status"),
       saveStatus: document.getElementById("save-status"),
       btnNew: document.getElementById("btn-new"),
-      btnSyncFeed: document.getElementById("btn-sync-feed"),
       btnClear: document.getElementById("btn-clear"),
       btnExport: document.getElementById("btn-export"),
       importFile: document.getElementById("import-file"),
@@ -537,6 +589,7 @@
       fnoContent: document.getElementById("fno-content"),
       fnoGuardrail: document.getElementById("fno-guardrail"),
       btnAlerts: document.getElementById("btn-alerts"),
+      btnLayoutToggle: document.getElementById("btn-layout-toggle"),
       btnTriggerLive: document.getElementById("btn-trigger-live"),
       btnTriggerNightly: document.getElementById("btn-trigger-nightly"),
       triggerStatus: document.getElementById("trigger-status"),
@@ -818,6 +871,7 @@
     }
 
     function renderIndexCard(title, data) {
+      if (fnoLayout === "B") return renderIndexCardB(title, data);
       if (!data) {
         return `<div class="fno-index"><h3>${title}</h3><p class="sub">No option-chain snapshot yet.</p></div>`;
       }
@@ -892,7 +946,92 @@
       return items.length ? `<div class="fno-metric" style="margin-top:4px;">${items.join(" · ")}</div>` : "";
     }
 
+    const LAYOUT_KEY = "tenaxa_fno_layout_v1";
+    let fnoLayout = localStorage.getItem(LAYOUT_KEY) === "B" ? "B" : "A";
+    let lastFnoFeed = null;
+    document.body.dataset.fnoLayout = fnoLayout;
+
+    function toneClass(n) {
+      if (!isNum(n)) return "";
+      if (Number(n) > 0) return "fnob-pos";
+      if (Number(n) < 0) return "fnob-neg";
+      return "";
+    }
+
+    function renderIndexCardB(title, data) {
+      if (!data) {
+        return `<div class="fnob-card"><div class="fnob-title">${title}</div><p class="sub">No option-chain snapshot yet.</p></div>`;
+      }
+      const bias = data.bias || {};
+      const side = ["CE", "PE"].includes(bias.side) ? bias.side : "NEUTRAL";
+      const emoji = { CE: "🟢", PE: "🔴", NEUTRAL: "🟡" }[side];
+      const score = bias.score ? `${bias.score.bull}↑ · ${bias.score.bear}↓` : "";
+      const prem = isNum(bias.suggestedPremium) ? ` @ ₹${formatNum(bias.suggestedPremium, 1)}` : "";
+      const planHtml = bias.suggestedStrike
+        ? `<div class="fnob-plan">
+            <span>Strike <b>${escapeHtml(bias.suggestedStrike)}${prem}</b></span>
+            <span>Entry <b>${escapeHtml(bias.entryTrigger || "—")}</b></span>
+            <span>Target <b>${escapeHtml(bias.targetZone || "—")}</b></span>
+            <span>SL <b>${escapeHtml(bias.stopLoss || "—")}</b></span>
+          </div>`
+        : `<div class="fnob-plan"><span>${escapeHtml(bias.entryTrigger || bias.trigger || "—")}</span></div>`;
+      const reason = bias.reason ? `<div class="fnob-reason">${escapeHtml(bias.reason)}</div>` : "";
+
+      const kpi = (label, value, sub = "", cls = "") => `
+        <div class="fnob-kpi">
+          <div class="fnob-kpi-label">${label}</div>
+          <div class="fnob-kpi-value ${cls}">${value}</div>
+          ${sub ? `<div class="fnob-kpi-sub">${sub}</div>` : ""}
+        </div>`;
+      const kpis = [
+        kpi("PCR", formatNum(data.pcr), `15m Δ <span class="${toneClass(data.pcrDelta)}">${signedDelta(data.pcrDelta)}</span>`),
+        kpi("Max Pain", escapeHtml(String(data.maxPain ?? "—")), `${signedInt(data.maxPainDistance)} pts from spot`, toneClass(data.maxPainDistance)),
+        kpi("Near Walls", `R ${escapeHtml(String(data.nearCallWall?.strike ?? "—"))} · S ${escapeHtml(String(data.nearPutWall?.strike ?? "—"))}`, "nearest heavy OI"),
+        kpi("Outer Walls", `R ${escapeHtml(String(data.callWall?.strike ?? "—"))} · S ${escapeHtml(String(data.putWall?.strike ?? "—"))}`,
+          `OI ${formatOi(data.callWall?.oi)} / ${formatOi(data.putWall?.oi)}`),
+      ];
+
+      const pills = [];
+      const pill = (label, value, cls = "") => `<span class="fnob-pill ${cls}">${label} <b>${value}</b></span>`;
+      const f = data.futures;
+      if (f) {
+        pills.push(pill("Basis", `${signedDelta(f.basis)}${isNum(f.basisDelta) ? ` (${f.basisTrend})` : ""}`, toneClass(f.basisDelta)));
+        if (f.vwap > 0) pills.push(pill("VWAP", f.aboveVwap ? "▲ above" : "▼ below", f.aboveVwap ? "fnob-pos" : "fnob-neg"));
+        if (isNum(f.depthRatio)) pills.push(pill("Depth B/S", `${formatNum(f.depthRatio)}x`, f.depthRatio > 1 ? "fnob-pos" : f.depthRatio < 1 ? "fnob-neg" : ""));
+        if (isNum(f.volumeVelocity)) pills.push(pill("Vol", `${formatNum(f.volumeVelocity, 1)}x avg`));
+      }
+      const s = data.straddle;
+      if (s) {
+        pills.push(pill("Straddle", `₹${formatNum(s.value, 1)} (15m ${signedPctLabel(s.changePct)})${s.pinning ? " ⚠️ pinning" : ""}`,
+          s.pinning ? "fnob-neg" : toneClass(s.changePct)));
+        if (isNum(s.ivSkew)) pills.push(pill("IV skew", signedDelta(s.ivSkew)));
+      }
+      if (data.unwinding?.note) pills.push(pill("OI", escapeHtml(data.unwinding.note)));
+
+      return `
+        <div class="fnob-card">
+          <div class="fnob-head">
+            <span class="fnob-title">${title}</span>
+            <span class="fnob-exp">Exp ${escapeHtml(data.expiry || "—")}</span>
+            <span class="fnob-spot">${formatNum(data.spot)}</span>
+          </div>
+          <div class="fnob-verdict fnob-${side.toLowerCase()}">
+            <div class="fnob-bias">${emoji} ${escapeHtml(bias.label || side)} <small>${score}</small></div>
+            ${planHtml}
+            ${reason}
+          </div>
+          <div class="fnob-kpis">${kpis.join("")}</div>
+          <div class="fnob-pills">${pills.join("")}</div>
+        </div>
+      `;
+    }
+
+    function applyLayoutLabel() {
+      els.btnLayoutToggle.textContent = `🧪 View: ${fnoLayout === "B" ? "B (cards)" : "A (classic)"}`;
+    }
+
     function renderFnoBanner(feed) {
+      lastFnoFeed = feed;
       const alert = feed?.fnoAlert;
       const updatedAt = feed?.updatedAt ? new Date(feed.updatedAt) : null;
       const ageMin = updatedAt ? (Date.now() - updatedAt.getTime()) / 60000 : null;
@@ -1134,8 +1273,6 @@
       els.observation.focus();
     });
     els.btnClear.addEventListener("click", resetForm);
-    els.btnSyncFeed.addEventListener("click", () => syncMarketFeed(true));
-
     els.btnExport.addEventListener("click", () => {
       const payload = {
         entries: readJsonKey(STORAGE_KEY, []),
@@ -1269,6 +1406,15 @@
       pendingText: "Running Nightly F&O Prep + sending Telegram...",
       onSuccess: (r) => `Nightly prep done (${r.gainers ?? 0} gainers, ${r.losers ?? 0} losers) + Telegram sent`,
     }));
+
+    els.btnLayoutToggle.addEventListener("click", () => {
+      fnoLayout = fnoLayout === "A" ? "B" : "A";
+      localStorage.setItem(LAYOUT_KEY, fnoLayout);
+      document.body.dataset.fnoLayout = fnoLayout;
+      applyLayoutLabel();
+      renderFnoBanner(lastFnoFeed);
+    });
+    applyLayoutLabel();
 
     resetForm();
     refresh();
