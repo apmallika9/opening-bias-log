@@ -368,6 +368,7 @@
         <p class="sub">Live Nifty and Bank Nifty Max Pain, PCR, Call/Put walls, OI unwinding, and India VIX will appear here after the Railway feed syncs.</p>
       </div>
       <p class="guardrail-note" id="fno-guardrail">Guardrail: do not chase into an unbroken Call Wall (resistance) or Put Wall (support). Follow the 5-Minute Opening Rule and your trap zones.</p>
+      <div class="fno-metric" id="cron-schedule" style="margin-top:8px;"></div>
       <div class="fno-tools">
         <button type="button" id="btn-trigger-live" class="btn-primary">⚡ Refresh Live Now</button>
         <button type="button" id="btn-trigger-nightly">🌙 Run Nightly Prep</button>
@@ -588,6 +589,7 @@
       fnoStatus: document.getElementById("fno-status"),
       fnoContent: document.getElementById("fno-content"),
       fnoGuardrail: document.getElementById("fno-guardrail"),
+      cronSchedule: document.getElementById("cron-schedule"),
       btnAlerts: document.getElementById("btn-alerts"),
       btnLayoutToggle: document.getElementById("btn-layout-toggle"),
       btnTriggerLive: document.getElementById("btn-trigger-live"),
@@ -1030,8 +1032,67 @@
       els.btnLayoutToggle.textContent = `🧪 View: ${fnoLayout === "B" ? "B (cards)" : "A (classic)"}`;
     }
 
+    function fmtIstShort(date) {
+      if (!date || Number.isNaN(date.getTime())) return "Not run yet";
+      return date.toLocaleString("en-IN", {
+        timeZone: "Asia/Kolkata",
+        weekday: "short",
+        day: "2-digit",
+        month: "short",
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: true,
+      }) + " IST";
+    }
+
+    function nextCronDate(slotsMinutes) {
+      const now = new Date();
+      const istParts = new Intl.DateTimeFormat("en-CA", {
+        timeZone: "Asia/Kolkata",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+      }).format(now);
+      for (let dayOffset = 0; dayOffset <= 7; dayOffset += 1) {
+        const base = new Date(`${istParts}T00:00:00+05:30`);
+        base.setUTCDate(base.getUTCDate() + dayOffset);
+        const dow = new Intl.DateTimeFormat("en-US", { timeZone: "Asia/Kolkata", weekday: "short" }).format(base);
+        if (dow === "Sat" || dow === "Sun") continue;
+        for (const mins of slotsMinutes) {
+          const candidate = new Date(base.getTime() + mins * 60000);
+          if (candidate.getTime() > now.getTime()) return candidate;
+        }
+      }
+      return null;
+    }
+
+    const FNO_CRON_SLOTS = (() => {
+      const slots = [];
+      for (let h = 9; h <= 15; h += 1) {
+        for (const m of [2, 17, 32, 47]) {
+          slots.push(h * 60 + m);
+        }
+      }
+      return slots;
+    })();
+    const NIGHTLY_CRON_SLOTS = [21 * 60 + 2];
+
+    function renderCronSchedule(feed) {
+      if (!els.cronSchedule) return;
+      const lastFno = feed?.updatedAt ? fmtIstShort(new Date(feed.updatedAt)) : "Not run yet";
+      const lastNightly = feed?.nightlyPrep?.generatedAt
+        ? fmtIstShort(new Date(feed.nightlyPrep.generatedAt))
+        : "Not run yet";
+      const nextFno = fmtIstShort(nextCronDate(FNO_CRON_SLOTS));
+      const nextNightly = fmtIstShort(nextCronDate(NIGHTLY_CRON_SLOTS));
+      els.cronSchedule.innerHTML =
+        `⏱ <strong>15-Min F&amp;O:</strong> Last ${escapeHtml(lastFno)} · Next <strong>${escapeHtml(nextFno)}</strong> &nbsp;|&nbsp; `
+        + `🌙 <strong>Nightly Prep:</strong> Last ${escapeHtml(lastNightly)} · Next <strong>${escapeHtml(nextNightly)}</strong>`;
+    }
+
     function renderFnoBanner(feed) {
       lastFnoFeed = feed;
+      renderCronSchedule(feed);
       const alert = feed?.fnoAlert;
       const updatedAt = feed?.updatedAt ? new Date(feed.updatedAt) : null;
       const ageMin = updatedAt ? (Date.now() - updatedAt.getTime()) / 60000 : null;
