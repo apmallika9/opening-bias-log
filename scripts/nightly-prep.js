@@ -5,7 +5,7 @@ import { getKiteSession, istDateString } from "./kite-auth.js";
 import { fetchQuotes, loadNfoInstruments } from "./kite-data.js";
 import { fetchRssHeadlines } from "./rss.js";
 import { commitFeedToGithub, readFeed, writeFeed } from "./feed-store.js";
-import { PAGE_URL, esc, fmtNum, istTimeLabel, round2, sendTelegramMessages, signedPct } from "./format.js";
+import { PAGE_URL, esc, fmtNum, istTimeLabel, round2, sendTelegramMessages, signedPct, signedPts } from "./format.js";
 
 dotenv.config();
 
@@ -36,6 +36,117 @@ function currentStockFutures(instruments, today) {
     if (!current || row.expiry < current.expiry) nearest.set(row.name, row);
   }
   return [...nearest.values()];
+}
+
+const PARTICIPANT_TYPES = ["FII", "Pro", "DII", "Client"];
+const NSE_HEADERS = {
+  "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+  Accept: "text/csv,*/*",
+  Referer: "https://www.nseindia.com/",
+};
+
+function subtractDaysIso(isoDate, days) {
+  const d = new Date(`${isoDate}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() - days);
+  return d.toISOString().slice(0, 10);
+}
+
+function isoToDdmmyyyy(isoDate) {
+  const [y, m, d] = isoDate.split("-");
+  return `${d}${m}${y}`;
+}
+
+function parseParticipantOiCsv(csvText) {
+  const lines = csvText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const headerIdx = lines.findIndex((l) => l.startsWith("Client Type,"));
+  if (headerIdx === -1) return null;
+
+  const headers = lines[headerIdx].split(",").map((h) => h.trim());
+  const col = (name) => headers.indexOf(name);
+  const idx = {
+    type: col("Client Type"),
+    futLong: col("Future Index Long"),
+    futShort: col("Future Index Short"),
+    callLong: col("Option Index Call Long"),
+    callShort: col("Option Index Call Short"),
+    putLong: col("Option Index Put Long"),
+    putShort: col("Option Index Put Short"),
+  };
+  if (Object.values(idx).some((i) => i === -1)) return null;
+
+  const participants = {};
+  for (const line of lines.slice(headerIdx + 1)) {
+    const cols = line.split(",").map((c) => c.trim());
+    const type = cols[idx.type];
+    if (!PARTICIPANT_TYPES.includes(type)) continue;
+    const num = (i) => Number(cols[i]) || 0;
+    participants[type] = {
+      indexFuturesNet: num(idx.futLong) - num(idx.futShort),
+      indexCallsNet: num(idx.callLong) - num(idx.callShort),
+      indexPutsNet: num(idx.putLong) - num(idx.putShort),
+    };
+  }
+  return participants.FII && participants.Pro ? participants : null;
+}
+
+function participantGuardrail(participants, deltas) {
+  const fiiFut = participants.FII.indexFuturesNet;
+  const fiiFutDelta = deltas?.FII?.indexFuturesNet ?? null;
+  const fiiCallsDelta = deltas?.FII?.indexCallsNet ?? null;
+  const proCallsDelta = deltas?.Pro?.indexCallsNet ?? null;
+
+  if (fiiFut <= -90000) {
+    return `⚠️ FII Futures Hedge Heavy (${signedPts(fiiFut)}) — Beware Morning Gap-Up Traps into Call Walls`;
+  }
+  if (fiiFutDelta !== null && fiiFutDelta > 0
+    && ((fiiCallsDelta !== null && fiiCallsDelta > 0) || (proCallsDelta !== null && proCallsDelta > 0))) {
+    return "🟢 FII/Pro Covered Calls & Added Bullish Exposure — Dip-Buying Favored";
+  }
+  return "⚖️ Mixed Institutional F&O Positioning — Wait for First 15-Min VWAP Confirmation";
+}
+
+async function fetchNseParticipantOi(todayIso, priorOi) {
+  for (let back = 0; back <= 3; back += 1) {
+    const tradeDate = subtractDaysIso(todayIso, back);
+    const ddmmyyyy = isoToDdmmyyyy(tradeDate);
+    const url = `https://nsearchives.nseindia.com/content/nsccl/fao_participant_oi_${ddmmyyyy}.csv`;
+    try {
+      const res = await fetch(url, { headers: NSE_HEADERS });
+      if (!res.ok) continue;
+      const csv = await res.text();
+      const participants = parseParticipantOiCsv(csv);
+      if (!participants) continue;
+
+      let deltas = null;
+      if (priorOi?.tradeDate && priorOi.tradeDate < tradeDate && priorOi.participants) {
+        deltas = {};
+        for (const type of PARTICIPANT_TYPES) {
+          const cur = participants[type];
+          const prev = priorOi.participants[type];
+          if (cur && prev) {
+            deltas[type] = {
+              indexFuturesNet: cur.indexFuturesNet - prev.indexFuturesNet,
+              indexCallsNet: cur.indexCallsNet - prev.indexCallsNet,
+              indexPutsNet: cur.indexPutsNet - prev.indexPutsNet,
+            };
+          }
+        }
+      } else if (priorOi?.tradeDate === tradeDate && priorOi.deltas) {
+        deltas = priorOi.deltas;
+      }
+
+      return {
+        tradeDate,
+        sourceUrl: url,
+        participants,
+        deltas,
+        guardrail: participantGuardrail(participants, deltas),
+      };
+    } catch {
+      // Try previous calendar day; if all fail we return null below.
+    }
+  }
+  return null;
 }
 
 function buildupTag(changePct, oiUp) {
@@ -99,10 +210,13 @@ export async function runNightlyPrep(options = {}) {
   const liquid = rows.sort((a, b) => b.liquidity - a.liquidity).slice(0, LIQUID_UNIVERSE);
   const gainers = liquid.filter((r) => r.changePct > 0).sort((a, b) => b.changePct - a.changePct).slice(0, TOP_N);
   const losers = liquid.filter((r) => r.changePct < 0).sort((a, b) => a.changePct - b.changePct).slice(0, TOP_N);
-  const stocksInNews = await fetchRssHeadlines(NEWS_FEEDS, {
-    cutoffMs: Date.now() - 18 * 60 * 60 * 1000,
-    limit: 6,
-  });
+  const [stocksInNews, participantOi] = await Promise.all([
+    fetchRssHeadlines(NEWS_FEEDS, {
+      cutoffMs: Date.now() - 18 * 60 * 60 * 1000,
+      limit: 6,
+    }),
+    fetchNseParticipantOi(today, existing.nightlyPrep?.participantOi || null),
+  ]);
 
   const nightlyPrep = {
     generatedAt: new Date().toISOString(),
@@ -111,6 +225,7 @@ export async function runNightlyPrep(options = {}) {
     universe: liquid.length,
     gainers,
     losers,
+    participantOi,
     stocksInNews,
     oiDate: today,
     oiMap,
@@ -121,6 +236,7 @@ export async function runNightlyPrep(options = {}) {
     dryRun,
     gainers: gainers.length,
     losers: losers.length,
+    participantOi: Boolean(participantOi),
     news: stocksInNews.length,
     telegram: null,
     github: null,
@@ -159,6 +275,19 @@ export function buildNightlyHtml(prep) {
     "<b>🔻 Top 5 F&amp;O Losers</b>",
     ...(prep.losers.length ? prep.losers.map(moverLine) : ["—"]),
   ];
+  if (prep.participantOi?.participants?.FII && prep.participantOi?.participants?.Pro) {
+    const p = prep.participantOi.participants;
+    const d = prep.participantOi.deltas || {};
+    const fmtDelta = (val) => (val === null || val === undefined ? "n/a" : signedPts(val));
+    lines.push(
+      "",
+      `<b>🏛 EOD INSTITUTIONAL F&amp;O (NSE)</b> · ${esc(prep.participantOi.tradeDate)}`,
+      `FII Index Fut Net: <b>${signedPts(p.FII.indexFuturesNet)}</b> (1d Δ ${fmtDelta(d.FII?.indexFuturesNet)})`,
+      `FII Index Calls / Puts Net: <b>${signedPts(p.FII.indexCallsNet)}</b> (${fmtDelta(d.FII?.indexCallsNet)}) / <b>${signedPts(p.FII.indexPutsNet)}</b> (${fmtDelta(d.FII?.indexPutsNet)})`,
+      `Pro Index Calls Net: <b>${signedPts(p.Pro.indexCallsNet)}</b> (1d Δ ${fmtDelta(d.Pro?.indexCallsNet)})`,
+      `Next-Morning Guardrail: ${esc(prep.participantOi.guardrail)}`,
+    );
+  }
   if (prep.stocksInNews.length) {
     lines.push("", "<b>📰 Stocks in News</b>");
     for (const item of prep.stocksInNews) {

@@ -834,6 +834,27 @@
       `;
     }
 
+    function signedInt(n) {
+      if (!isNum(n)) return "n/a";
+      const v = Math.round(Number(n));
+      return `${v > 0 ? "+" : ""}${v.toLocaleString("en-IN")}`;
+    }
+
+    function renderParticipantOi(poi) {
+      if (!poi?.participants?.FII || !poi?.participants?.Pro) return "";
+      const p = poi.participants;
+      const d = poi.deltas || {};
+      return `
+        <div class="fno-index" style="margin-top:14px;">
+          <h3>🏛 EOD Institutional F&amp;O (NSE) · ${escapeHtml(poi.tradeDate || "—")}</h3>
+          <div class="fno-metric">FII Index Fut Net: <strong>${signedInt(p.FII.indexFuturesNet)}</strong> (1d Δ ${signedInt(d.FII?.indexFuturesNet)})</div>
+          <div class="fno-metric">FII Index Calls / Puts Net: <strong>${signedInt(p.FII.indexCallsNet)}</strong> (${signedInt(d.FII?.indexCallsNet)}) / <strong>${signedInt(p.FII.indexPutsNet)}</strong> (${signedInt(d.FII?.indexPutsNet)})</div>
+          <div class="fno-metric">Pro Index Calls Net: <strong>${signedInt(p.Pro.indexCallsNet)}</strong> (1d Δ ${signedInt(d.Pro?.indexCallsNet)})</div>
+          <div class="fno-metric">Next-Morning Guardrail: <strong>${escapeHtml(poi.guardrail || "—")}</strong></div>
+        </div>
+      `;
+    }
+
     function renderFnoBanner(feed) {
       const alert = feed?.fnoAlert;
       const updatedAt = feed?.updatedAt ? new Date(feed.updatedAt) : null;
@@ -873,6 +894,7 @@
           ${renderIndexCard("NIFTY", alert.nifty)}
           ${renderIndexCard("BANK NIFTY", alert.banknifty)}
         </div>
+        ${renderParticipantOi(feed?.nightlyPrep?.participantOi)}
       `;
 
       if (alert.phase === "PRE_MARKET") {
