@@ -2,12 +2,13 @@ import { KiteTicker } from "kiteconnect";
 import { getKiteSession } from "./kite-auth.js";
 import { fetchQuotes } from "./kite-data.js";
 import { readFeed } from "./feed-store.js";
-import { PAGE_URL, esc, fmtNum, round2, sendTelegramMessages, signed, signedPct } from "./format.js";
+import { PAGE_URL, compactOi, esc, fmtNum, round2, sendTelegramMessages, signed, signedPct } from "./format.js";
 
 const NIFTY_KEY = "NSE:NIFTY 50";
 const NIFTY_TOKEN = 256265;
-const SESSION_START_MINS = 9 * 60 + 15;
-const SESSION_END_MINS = 15 * 60 + 30;
+const NEAR_WALL_WINDOW_PTS = 250;
+const SESSION_START_MINS = 8 * 60 + 59;
+const SESSION_END_MINS = 15 * 60 + 50;
 const PROXIMITY_PTS = 10;
 const ALERT_COOLDOWN_MS = 15 * 60 * 1000;
 const SCHEDULER_INTERVAL_MS = 30 * 1000;
@@ -28,7 +29,7 @@ const state = {
 let ticker = null;
 let connecting = false;
 let lastPrice = null;
-let feedLevelsCache = { at: 0, above: null, below: null };
+let feedLevelsCache = { at: 0, above: null, below: null, aboveOi: null, belowOi: null, aboveIsNear: false, belowIsNear: false };
 const cooldowns = new Map();
 const sseClients = new Set();
 
@@ -56,29 +57,59 @@ function inSession(date = new Date()) {
   return minutes >= SESSION_START_MINS && minutes <= SESSION_END_MINS;
 }
 
-function feedLevels() {
+function nearWallFromOiMap(oiMap, spot, side) {
+  if (!oiMap || !(spot > 0)) return null;
+  let best = null;
+  for (const [k, row] of Object.entries(oiMap)) {
+    const strike = Number(k);
+    if (!Number.isFinite(strike)) continue;
+    const inRange = side === "CE"
+      ? strike >= spot && strike <= spot + NEAR_WALL_WINDOW_PTS
+      : strike >= spot - NEAR_WALL_WINDOW_PTS && strike <= spot;
+    if (!inRange) continue;
+    const oi = Number(side === "CE" ? row?.ce : row?.pe) || 0;
+    if (oi > 0 && (!best || oi > best.oi)) best = { strike, oi };
+  }
+  return best;
+}
+
+function getDefaultLevels() {
   if (Date.now() - feedLevelsCache.at < FEED_LEVELS_TTL_MS) return feedLevelsCache;
   const nifty = readFeed().fnoAlert?.nifty;
+  const spot = Number(nifty?.spot) || 0;
+  const nearAbove = nifty?.nearCallWall?.strike ? nifty.nearCallWall : nearWallFromOiMap(nifty?.oiMap, spot, "CE");
+  const nearBelow = nifty?.nearPutWall?.strike ? nifty.nearPutWall : nearWallFromOiMap(nifty?.oiMap, spot, "PE");
+  const aboveWall = nearAbove || nifty?.callWall || null;
+  const belowWall = nearBelow || nifty?.putWall || null;
   feedLevelsCache = {
     at: Date.now(),
-    above: nifty?.nearCallWall?.strike ?? nifty?.callWall?.strike ?? null,
-    below: nifty?.nearPutWall?.strike ?? nifty?.putWall?.strike ?? null,
+    above: aboveWall?.strike ?? null,
+    below: belowWall?.strike ?? null,
+    aboveOi: aboveWall?.oi ? compactOi(aboveWall.oi) : null,
+    belowOi: belowWall?.oi ? compactOi(belowWall.oi) : null,
+    aboveIsNear: Boolean(nearAbove),
+    belowIsNear: Boolean(nearBelow),
   };
   return feedLevelsCache;
 }
 
 function effectiveLevels() {
   const custom = state.customLevels.nifty;
-  const oi = feedLevels();
+  const oi = getDefaultLevels();
   return {
     nifty: {
       above: custom.above ?? oi.above,
       below: custom.below ?? oi.below,
       source: {
-        above: custom.above !== null ? "custom" : "oi-wall",
-        below: custom.below !== null ? "custom" : "oi-wall",
+        above: custom.above !== null ? "custom" : (oi.aboveIsNear ? "near-oi-wall" : "oi-wall"),
+        below: custom.below !== null ? "custom" : (oi.belowIsNear ? "near-oi-wall" : "oi-wall"),
       },
-      oiWalls: { above: oi.above, below: oi.below },
+      oiWalls: {
+        above: oi.above,
+        below: oi.below,
+        aboveOi: oi.aboveOi,
+        belowOi: oi.belowOi,
+      },
     },
   };
 }
@@ -128,12 +159,41 @@ function parseLevel(value) {
   return Number.isFinite(n) && n > 0 ? round2(n) : undefined;
 }
 
+function buildTickSnapshot(price, prevClose, tickTimeIst) {
+  const { above, below } = effectiveLevels().nifty;
+  const change = prevClose ? round2(price - prevClose) : null;
+  return {
+    lastPrice: round2(price),
+    prevClose,
+    change,
+    changePct: prevClose ? round2((change / prevClose) * 100) : null,
+    tickTimeIst,
+    distanceToAbove: above ? round2(above - price) : null,
+    distanceToBelow: below ? round2(price - below) : null,
+  };
+}
+
+function refreshTickDistances() {
+  const cur = state.liveTicks.nifty;
+  if (!cur || !(cur.lastPrice > 0)) return;
+  state.liveTicks.nifty = buildTickSnapshot(cur.lastPrice, cur.prevClose, cur.tickTimeIst);
+}
+
+function seedLastTickFromFeed() {
+  if (state.liveTicks.nifty) return;
+  const fno = readFeed().fnoAlert;
+  const spot = Number(fno?.nifty?.spot);
+  if (!(spot > 0)) return;
+  state.liveTicks.nifty = buildTickSnapshot(spot, state.prevClose, fno?.istTime || "Last feed");
+}
+
 export function setLevels({ above, below }) {
   const a = parseLevel(above);
   const b = parseLevel(below);
   if (a === undefined || b === undefined) throw new Error("Levels must be positive numbers");
   if (a !== null && b !== null && a <= b) throw new Error("Watch Above must be higher than Watch Below");
   state.customLevels.nifty = { above: a, below: b };
+  refreshTickDistances();
   broadcast();
   return getWatcherStatus();
 }
@@ -141,6 +201,7 @@ export function setLevels({ above, below }) {
 export function resetLevels() {
   state.customLevels.nifty = { above: null, below: null };
   feedLevelsCache.at = 0;
+  refreshTickDistances();
   broadcast();
   return getWatcherStatus();
 }
@@ -218,18 +279,7 @@ function onTicks(ticks) {
   const price = Number(tick?.last_price);
   if (!(price > 0)) return;
 
-  const { above, below } = effectiveLevels().nifty;
-  const prevClose = state.prevClose;
-  const change = prevClose ? round2(price - prevClose) : null;
-  state.liveTicks.nifty = {
-    lastPrice: round2(price),
-    prevClose,
-    change,
-    changePct: prevClose ? round2((change / prevClose) * 100) : null,
-    tickTimeIst: istClock().hms,
-    distanceToAbove: above ? round2(above - price) : null,
-    distanceToBelow: below ? round2(price - below) : null,
-  };
+  state.liveTicks.nifty = buildTickSnapshot(price, state.prevClose, istClock().hms);
 
   const prev = lastPrice;
   lastPrice = price;
@@ -246,6 +296,10 @@ async function startTicker() {
     const session = await getKiteSession();
     const quote = (await fetchQuotes(session, [NIFTY_KEY]))[NIFTY_KEY];
     state.prevClose = Number(quote?.ohlc?.close) || null;
+    if (Number(quote?.last_price) > 0) {
+      state.liveTicks.nifty = buildTickSnapshot(Number(quote.last_price), state.prevClose, istClock().hms);
+      broadcast();
+    }
 
     ticker = new KiteTicker({ api_key: session.apiKey, access_token: session.accessToken });
     ticker.autoReconnect(true, 50, 5);
@@ -308,6 +362,7 @@ function reconcile() {
 }
 
 export function startWsWatcher() {
+  seedLastTickFromFeed();
   reconcile();
   setInterval(reconcile, SCHEDULER_INTERVAL_MS);
 }

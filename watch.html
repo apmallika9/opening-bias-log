@@ -291,7 +291,7 @@
       let cls = "";
       if (!s.enabled) { text = "Paused"; cls = "conn-warn"; }
       else if (s.connected) { text = "● Live"; cls = "conn-live"; }
-      else if (!s.inSession) { text = "Outside 09:15–15:30 IST"; cls = "conn-warn"; }
+      else if (!s.inSession) { text = "Outside 08:59–15:50 IST"; cls = "conn-warn"; }
       else if (s.status === "connecting" || s.status === "reconnecting") { text = "Connecting…"; cls = "conn-warn"; }
       else if (s.status === "error") { text = "Error"; cls = "conn-bad"; }
       els.conn.className = `conn ${cls}`;
@@ -338,8 +338,12 @@
       els.belowValue.textContent = isNum(lv.below) ? fmt(lv.below, 0) : "—";
       els.aboveDistance.innerHTML = distanceText(t?.distanceToAbove, lv.above, "above");
       els.belowDistance.innerHTML = distanceText(t?.distanceToBelow, lv.below, "below");
-      els.aboveSource.textContent = lv.source?.above === "custom" ? "Custom level" : "From OI call wall";
-      els.belowSource.textContent = lv.source?.below === "custom" ? "Custom level" : "From OI put wall";
+      els.aboveSource.textContent = lv.source?.above === "custom"
+        ? "Custom level"
+        : `${lv.source?.above === "near-oi-wall" ? "From near OI call wall" : "From OI call wall"}${lv.oiWalls?.aboveOi ? ` (${lv.oiWalls.aboveOi})` : ""}`;
+      els.belowSource.textContent = lv.source?.below === "custom"
+        ? "Custom level"
+        : `${lv.source?.below === "near-oi-wall" ? "From near OI put wall" : "From OI put wall"}${lv.oiWalls?.belowOi ? ` (${lv.oiWalls.belowOi})` : ""}`;
 
       const prox = Number(s.proximityPts ?? 10);
       els.levelAbove.classList.toggle("level-near", isNum(t?.distanceToAbove) && Math.abs(t.distanceToAbove) <= prox);

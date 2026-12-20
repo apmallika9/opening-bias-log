@@ -81,7 +81,7 @@ Every run sends two Telegram messages back to back. The first is the snapshot: V
 
 ### NIFTY 50 live watch (`/watch.html`)
 
-The web service holds one Kite WebSocket (`KiteTicker`, LTP mode) for `NSE:NIFTY 50` (token `256265`) from 09:15 to 15:30 IST on weekdays. It connects and disconnects on its own and needs no cron. The page streams ticks over `GET /ws-watcher/stream` (Server-Sent Events) and falls back to polling `GET /ws-watcher/status`.
+The web service holds one Kite WebSocket (`KiteTicker`, LTP mode) for `NSE:NIFTY 50` (token `256265`) from 08:59 to 15:50 IST on weekdays. It connects and disconnects on its own and needs no cron. The page streams ticks over `GET /ws-watcher/stream` (Server-Sent Events) and falls back to polling `GET /ws-watcher/status`.
 
 Watch Above defaults to the Nifty near call wall (or the outer call wall) and Watch Below to the near put wall (or the outer put wall). You can override both on the page; overrides live in server memory and reset to the OI walls on redeploy. When spot comes within ±10 points of a level, or crosses it, the server confirms with a REST quote and sends a Telegram alert, at most once per level every 15 minutes.
 

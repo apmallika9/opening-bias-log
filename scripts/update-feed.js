@@ -160,20 +160,22 @@ function wallFrom(strikes, chain, side, priorMap) {
   return best;
 }
 
-// "Heavy" = at least NEAR_WALL_RATIO of the outer wall's OI, so thin strikes next to spot are skipped.
+const NEAR_WALL_WINDOW_PTS = 250;
+
+// Highest-OI wall strictly within ±250 pts of spot; falls back to outer wall if none exist.
 function nearWallFrom(strikes, chain, spot, side, priorMap, outerWall) {
-  const threshold = (outerWall?.oi || 0) * NEAR_WALL_RATIO;
   const candidates = side === "CE"
-    ? strikes.filter((s) => s >= spot)
-    : strikes.filter((s) => s <= spot).reverse();
+    ? strikes.filter((s) => s >= spot && s <= spot + NEAR_WALL_WINDOW_PTS)
+    : strikes.filter((s) => s >= spot - NEAR_WALL_WINDOW_PTS && s <= spot);
+  let best = null;
   for (const strike of candidates) {
     const row = chain.get(strike);
     const oi = side === "CE" ? row.ceOi : row.peOi;
-    if (oi > 0 && oi >= threshold) {
-      return { strike, oi, oiChange: oiChangeFor(priorMap, strike, side, oi) };
+    if (oi > 0 && (!best || oi > best.oi)) {
+      best = { strike, oi, oiChange: oiChangeFor(priorMap, strike, side, oi) };
     }
   }
-  return outerWall;
+  return best || outerWall;
 }
 
 function detectUnwinding(strikes, chain, spot, priorMap) {
