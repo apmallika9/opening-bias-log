@@ -1134,10 +1134,10 @@
       if (!tag) return "";
       const key = String(tag).toLowerCase();
       let cls = "";
-      if (key.includes("long buildup")) cls = "oi-long-buildup";
+      if (key.includes("long buildup") || key.includes("high conviction")) cls = "oi-long-buildup";
       else if (key.includes("short covering")) cls = "oi-short-covering";
-      else if (key.includes("short buildup")) cls = "oi-short-buildup";
-      else if (key.includes("long unwinding")) cls = "oi-long-unwinding";
+      else if (key.includes("short buildup") || key.includes("heavy supply")) cls = "oi-short-buildup";
+      else if (key.includes("long unwinding") || key.includes("thin") || key.includes("fade")) cls = "oi-long-unwinding";
       return `<span class="oi-badge ${cls}">${escapeHtml(tag)}</span>`;
     }
 
@@ -1156,7 +1156,11 @@
           const gap = isNum(r.gapPct ?? r.changePct)
             ? ` <span class="${toneClass(r.gapPct ?? r.changePct)}">${signedPctLabel(r.gapPct ?? r.changePct)}</span>`
             : "";
-          return `<div class="fno-metric">${i + 1}. <strong>${escapeHtml(r.symbol)}</strong>${gap}${price}${oiBadgeHtml(r.buildup)}</div>`;
+          const val = isNum(r.preOpenValueCr) ? ` · Val: ₹${formatNum(r.preOpenValueCr, 2)} Cr` : "";
+          const imb = isNum(r.imbalanceRatio) ? ` · ${escapeHtml(r.imbalanceLabel || "Ratio")} ${Number(r.imbalanceRatio).toFixed(1)}x` : "";
+          const strength = r.strengthTag ? oiBadgeHtml(r.strengthTag) : "";
+          const prior = oiBadgeHtml(r.priorBuildup || r.buildup);
+          return `<div class="fno-metric">${i + 1}. <strong>${escapeHtml(r.symbol)}</strong>${gap}${price}${val}${imb}${strength}${prior}</div>`;
         }).join("")
         : '<div class="fno-metric">Populates at 9:11 AM IST after NSE pre-open settles</div>');
 

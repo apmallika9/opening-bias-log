@@ -705,6 +705,22 @@ function buildSnapshotHtml(feed) {
     "",
   ];
   if (phase === "PRE_MARKET") {
+    const preOpen = alert.preOpenMovers;
+    if (preOpen?.gainers?.length || preOpen?.losers?.length) {
+      const fmtMover = (r, i) => {
+        const val = Number.isFinite(r.preOpenValueCr) ? ` · Val: ₹${fmtNum(r.preOpenValueCr, 2)} Cr` : "";
+        const imb = Number.isFinite(r.imbalanceRatio) ? ` · ${r.imbalanceLabel || "Ratio"} ${r.imbalanceRatio.toFixed(1)}x` : "";
+        const tag = r.strengthTag ? ` · ${esc(r.strengthTag)}` : "";
+        const prior = r.priorBuildup ? ` · Prior: ${esc(r.priorBuildup)}` : "";
+        return `${i + 1}. <b>${esc(r.symbol)}</b> ${signedPct(r.gapPct)} · ₹${fmtNum(r.price, 1)}${val}${imb}${tag}${prior}`;
+      };
+      if (preOpen.gainers?.length) {
+        lines.push("📈 <b>Pre-Open Top 5 Gainers</b>", ...preOpen.gainers.map(fmtMover), "");
+      }
+      if (preOpen.losers?.length) {
+        lines.push("📉 <b>Pre-Open Top 5 Losers</b>", ...preOpen.losers.map(fmtMover), "");
+      }
+    }
     const cues = giftCues(feed.news);
     if (cues) lines.push("🌐 <b>Cues</b>", cues, "");
   }

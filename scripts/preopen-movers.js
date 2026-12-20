@@ -43,6 +43,29 @@ function stockNames(instruments, today, liquidSymbols) {
   return [...names].filter((n) => liquid.has(n));
 }
 
+function computeStrength(preOpenValueCr, imbalanceRatio, side) {
+  if (preOpenValueCr >= 5 && imbalanceRatio >= 1.5) {
+    return side === "gainer" ? "🟢 High Conviction" : "🔴 Heavy Supply";
+  }
+  if (preOpenValueCr < 2 || imbalanceRatio < 1.0) {
+    return "⚠️ Thin / Fade Risk";
+  }
+  return "⚖️ Moderate";
+}
+
+function priorTopBuildupMap(nightlyPrep) {
+  const map = new Map();
+  for (const list of [nightlyPrep?.gainers, nightlyPrep?.losers]) {
+    if (!Array.isArray(list)) continue;
+    for (const item of list) {
+      if (item?.symbol && KNOWN_BUILDUPS.includes(item.buildup)) {
+        map.set(item.symbol, item.buildup);
+      }
+    }
+  }
+  return map;
+}
+
 export async function runPreOpenMovers(options = {}) {
   const dryRun = Boolean(options.dryRun);
   const force = Boolean(options.force);
@@ -52,6 +75,7 @@ export async function runPreOpenMovers(options = {}) {
   const today = istDateString();
   const names = stockNames(instruments, today, existing.nightlyPrep?.liquidSymbols);
   const quotes = await fetchQuotes(session, names.map((n) => `NSE:${n}`));
+  const topBuildups = priorTopBuildupMap(existing.nightlyPrep);
 
   const rows = [];
   let fresh = 0;
@@ -61,11 +85,25 @@ export async function runPreOpenMovers(options = {}) {
     const close = Number(q?.ohlc?.close);
     if (!(last > 0) || !(close > 0)) continue;
     if (quoteDate(q) === today) fresh += 1;
+    const volume = Number(q?.volume) || 0;
+    const buyQty = Number(q?.buy_quantity) || 0;
+    const sellQty = Number(q?.sell_quantity) || 0;
+    const gapPct = round2(((last - close) / close) * 100);
+    const side = gapPct >= 0 ? "gainer" : "loser";
+    const preOpenValueCr = Number(((last * volume) / 1e7).toFixed(2));
+    const imbalanceRatio = side === "gainer"
+      ? Number((buyQty / Math.max(sellQty, 1)).toFixed(1))
+      : Number((sellQty / Math.max(buyQty, 1)).toFixed(1));
     const tag = existing.nightlyPrep?.buildups?.[name];
     rows.push({
       symbol: name,
       price: round2(last),
-      gapPct: round2(((last - close) / close) * 100),
+      gapPct,
+      preOpenValueCr,
+      imbalanceRatio,
+      imbalanceLabel: side === "gainer" ? "Buy/Sell" : "Sell/Buy",
+      strengthTag: computeStrength(preOpenValueCr, imbalanceRatio, side),
+      priorBuildup: topBuildups.get(name) || null,
       buildup: KNOWN_BUILDUPS.includes(tag) ? tag : null,
     });
   }
@@ -138,8 +176,11 @@ export async function runPreOpenMovers(options = {}) {
 }
 
 function moverLine(row, idx) {
-  const tag = row.buildup ? ` · ${esc(row.buildup)}` : "";
-  return `${idx + 1}. <b>${esc(row.symbol)}</b> ${signedPct(row.gapPct)} · ₹${fmtNum(row.price, 1)}${tag}`;
+  const val = Number.isFinite(row.preOpenValueCr) ? ` · Val: ₹${fmtNum(row.preOpenValueCr, 2)} Cr` : "";
+  const imb = Number.isFinite(row.imbalanceRatio) ? ` · ${row.imbalanceLabel || "Ratio"} ${row.imbalanceRatio.toFixed(1)}x` : "";
+  const strength = row.strengthTag ? ` · ${esc(row.strengthTag)}` : "";
+  const prior = row.priorBuildup ? ` · Prior: ${esc(row.priorBuildup)}` : (row.buildup ? ` · ${esc(row.buildup)}` : "");
+  return `${idx + 1}. <b>${esc(row.symbol)}</b> ${signedPct(row.gapPct)} · ₹${fmtNum(row.price, 1)}${val}${imb}${strength}${prior}`;
 }
 
 export function buildPreOpenHtml(m) {
