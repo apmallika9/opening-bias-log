@@ -328,6 +328,29 @@
     .fnob-neg { color: #f87171; }
     .fnob-pill.fnob-pos { background: rgba(34, 197, 94, 0.14); }
     .fnob-pill.fnob-neg { background: rgba(239, 68, 68, 0.14); }
+    .movers-section-title {
+      font-size: 0.78rem;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--accent);
+      font-weight: 700;
+      margin: 14px 0 8px;
+    }
+    .movers-section-title:first-child { margin-top: 4px; }
+    .oi-badge {
+      display: inline-block;
+      font-size: 0.7rem;
+      font-weight: 700;
+      padding: 2px 7px;
+      border-radius: 999px;
+      margin-left: 6px;
+      background: rgba(255, 255, 255, 0.08);
+      color: var(--muted);
+    }
+    .oi-long-buildup { background: rgba(34, 197, 94, 0.16); color: var(--ok); }
+    .oi-short-covering { background: rgba(56, 189, 248, 0.16); color: #38bdf8; }
+    .oi-short-buildup { background: rgba(239, 68, 68, 0.18); color: #f87171; }
+    .oi-long-unwinding { background: rgba(245, 158, 11, 0.18); color: var(--warn); }
     .fno-tools {
       display: flex;
       flex-wrap: wrap;
@@ -377,6 +400,16 @@
         <input type="url" id="live-feed-url" placeholder="Optional feed URL override (defaults to ./market-feed.json on this domain)" />
         <button type="button" id="btn-save-feed-url">Save Live URL</button>
         <span class="sub" id="trigger-status"></span>
+      </div>
+    </section>
+
+    <section class="card" id="movers-card" style="margin-bottom:20px;">
+      <div class="banner-top">
+        <span class="pill">Stock Movers &amp; EOD Institutional Positioning</span>
+        <span class="sub" id="movers-status">Waiting for market-feed.json</span>
+      </div>
+      <div id="movers-content">
+        <p class="sub">Populates at 9:11 AM IST (Pre-Open Movers) and 9:02 PM IST (Nightly Prep &amp; NSE Institutional F&amp;O).</p>
       </div>
     </section>
 
@@ -590,6 +623,8 @@
       fnoContent: document.getElementById("fno-content"),
       fnoGuardrail: document.getElementById("fno-guardrail"),
       cronSchedule: document.getElementById("cron-schedule"),
+      moversStatus: document.getElementById("movers-status"),
+      moversContent: document.getElementById("movers-content"),
       btnAlerts: document.getElementById("btn-alerts"),
       btnLayoutToggle: document.getElementById("btn-layout-toggle"),
       btnTriggerLive: document.getElementById("btn-trigger-live"),
@@ -1076,6 +1111,7 @@
       return slots;
     })();
     const NIGHTLY_CRON_SLOTS = [21 * 60 + 2];
+    const PREOPEN_CRON_SLOTS = [9 * 60 + 11];
 
     function renderCronSchedule(feed) {
       if (!els.cronSchedule) return;
@@ -1085,14 +1121,93 @@
         : "Not run yet";
       const nextFno = fmtIstShort(nextCronDate(FNO_CRON_SLOTS));
       const nextNightly = fmtIstShort(nextCronDate(NIGHTLY_CRON_SLOTS));
+      const preOpenAt = feed?.fnoAlert?.preOpenMovers?.capturedAt;
+      const lastPreOpen = preOpenAt ? fmtIstShort(new Date(preOpenAt)) : "Not run yet";
+      const nextPreOpen = fmtIstShort(nextCronDate(PREOPEN_CRON_SLOTS));
       els.cronSchedule.innerHTML =
         `⏱ <strong>15-Min F&amp;O:</strong> Last ${escapeHtml(lastFno)} · Next <strong>${escapeHtml(nextFno)}</strong> &nbsp;|&nbsp; `
+        + `🌅 <strong>Pre-Open:</strong> Last ${escapeHtml(lastPreOpen)} · Next <strong>${escapeHtml(nextPreOpen)}</strong> &nbsp;|&nbsp; `
         + `🌙 <strong>Nightly Prep:</strong> Last ${escapeHtml(lastNightly)} · Next <strong>${escapeHtml(nextNightly)}</strong>`;
+    }
+
+    function oiBadgeHtml(tag) {
+      if (!tag) return "";
+      const key = String(tag).toLowerCase();
+      let cls = "";
+      if (key.includes("long buildup")) cls = "oi-long-buildup";
+      else if (key.includes("short covering")) cls = "oi-short-covering";
+      else if (key.includes("short buildup")) cls = "oi-short-buildup";
+      else if (key.includes("long unwinding")) cls = "oi-long-unwinding";
+      return `<span class="oi-badge ${cls}">${escapeHtml(tag)}</span>`;
+    }
+
+    function renderMoversCard(feed) {
+      if (!els.moversContent) return;
+      const preOpen = feed?.fnoAlert?.preOpenMovers;
+      const prep = feed?.nightlyPrep;
+      const stamps = [];
+      if (preOpen?.istTime) stamps.push(`Pre-Open: ${preOpen.istTime}`);
+      if (prep?.istTime) stamps.push(`Nightly: ${prep.istTime}`);
+      els.moversStatus.textContent = stamps.length ? stamps.join(" · ") : "Waiting for 9:11 AM / 9:02 PM data";
+
+      const renderPreOpenRows = (rows) => (rows && rows.length
+        ? rows.map((r, i) => {
+          const price = isNum(r.price ?? r.last) ? ` · ₹${formatNum(r.price ?? r.last, 1)}` : "";
+          const gap = isNum(r.gapPct ?? r.changePct)
+            ? ` <span class="${toneClass(r.gapPct ?? r.changePct)}">${signedPctLabel(r.gapPct ?? r.changePct)}</span>`
+            : "";
+          return `<div class="fno-metric">${i + 1}. <strong>${escapeHtml(r.symbol)}</strong>${gap}${price}${oiBadgeHtml(r.buildup)}</div>`;
+        }).join("")
+        : '<div class="fno-metric">Populates at 9:11 AM IST after NSE pre-open settles</div>');
+
+      const preOpenHtml = `
+        <div class="movers-section-title">9:11 AM Pre-Open F&amp;O Movers</div>
+        <div class="fno-grid" style="margin-top:0;">
+          <div class="fno-index">
+            <h3>📈 Pre-Open Top 5 Gainers</h3>
+            ${renderPreOpenRows(preOpen?.gainers)}
+          </div>
+          <div class="fno-index">
+            <h3>📉 Pre-Open Top 5 Losers</h3>
+            ${renderPreOpenRows(preOpen?.losers)}
+          </div>
+        </div>
+      `;
+
+      const renderNightlyRows = (rows) => (rows && rows.length
+        ? rows.map((r, i) => `<div class="fno-metric">${i + 1}. <strong>${escapeHtml(r.symbol)}</strong> <span class="${toneClass(r.changePct)}">${signedPctLabel(r.changePct)}</span> · ₹${formatNum(r.last, 1)}${oiBadgeHtml(r.buildup)}</div>`).join("")
+        : '<div class="fno-metric">Populates at 9:02 PM IST (or click 🌙 Run Nightly Prep)</div>');
+
+      const newsHtml = prep?.stocksInNews?.length
+        ? `<div class="fno-index" style="margin-top:12px;">
+            <h3>📰 Stocks in News</h3>
+            ${prep.stocksInNews.map((item) => `<div class="fno-metric">• ${escapeHtml(item.text)}</div>`).join("")}
+          </div>`
+        : "";
+
+      const nightlyHtml = `
+        <div class="movers-section-title">9:02 PM Nightly Prep &amp; Institutional F&amp;O</div>
+        <div class="fno-grid" style="margin-top:0;">
+          <div class="fno-index">
+            <h3>🚀 Prior Session Top 5 F&amp;O Gainers</h3>
+            ${renderNightlyRows(prep?.gainers)}
+          </div>
+          <div class="fno-index">
+            <h3>🔻 Prior Session Top 5 F&amp;O Losers</h3>
+            ${renderNightlyRows(prep?.losers)}
+          </div>
+        </div>
+        ${renderParticipantOi(prep?.participantOi)}
+        ${newsHtml}
+      `;
+
+      els.moversContent.innerHTML = preOpenHtml + nightlyHtml;
     }
 
     function renderFnoBanner(feed) {
       lastFnoFeed = feed;
       renderCronSchedule(feed);
+      renderMoversCard(feed);
       const alert = feed?.fnoAlert;
       const updatedAt = feed?.updatedAt ? new Date(feed.updatedAt) : null;
       const ageMin = updatedAt ? (Date.now() - updatedAt.getTime()) / 60000 : null;
@@ -1132,7 +1247,6 @@
           ${renderIndexCard("NIFTY", alert.nifty)}
           ${renderIndexCard("BANK NIFTY", alert.banknifty)}
         </div>
-        ${renderNightlyPrep(feed?.nightlyPrep)}
       `;
 
       if (alert.phase === "PRE_MARKET") {

@@ -223,6 +223,8 @@ export async function runNightlyPrep(options = {}) {
     istTime: istTimeLabel(),
     oiBasis: baseline ? "previous-night" : "estimate",
     universe: liquid.length,
+    liquidSymbols: liquid.map((r) => r.symbol),
+    buildups: Object.fromEntries(liquid.map((r) => [r.symbol, r.buildup])),
     gainers,
     losers,
     participantOi,

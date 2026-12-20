@@ -4,6 +4,7 @@ import path from "node:path";
 import dotenv from "dotenv";
 import { FEED_PATH, ROOT } from "./feed-store.js";
 import { runNightlyPrep } from "./nightly-prep.js";
+import { runPreOpenMovers } from "./preopen-movers.js";
 import { runUpdateFeed } from "./update-feed.js";
 
 dotenv.config();
@@ -52,6 +53,7 @@ function runJob(name, job) {
 const JOBS = {
   "/trigger": () => runJob("update-feed", () => runUpdateFeed({ dryRun: false })),
   "/nightly-prep": () => runJob("nightly-prep", () => runNightlyPrep({ dryRun: false })),
+  "/preopen-movers": ({ force }) => runJob("preopen-movers", () => runPreOpenMovers({ dryRun: false, force })),
 };
 
 const server = http.createServer(async (req, res) => {
@@ -93,7 +95,7 @@ const server = http.createServer(async (req, res) => {
       return;
     }
     try {
-      const result = await JOBS[url.pathname]();
+      const result = await JOBS[url.pathname]({ force: url.searchParams.get("force") === "1" });
       send(res, 200, { ok: true, result });
     } catch (err) {
       send(res, 500, { ok: false, error: err.message });

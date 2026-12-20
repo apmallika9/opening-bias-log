@@ -770,11 +770,21 @@ export async function runUpdateFeed(options = {}) {
     console.warn(`F&O snapshot skipped: ${err.message}`);
   }
 
+  // Keep today's pre-open movers (9:11 AM cron); drop yesterday's so they never display as current.
+  const keepPreOpen = existing.fnoAlert?.preOpenMovers?.date === istDateString()
+    ? existing.fnoAlert.preOpenMovers
+    : null;
+  const fnoWithPreOpen = fnoAlert ? { ...fnoAlert } : null;
+  if (fnoWithPreOpen) {
+    if (keepPreOpen) fnoWithPreOpen.preOpenMovers = keepPreOpen;
+    else delete fnoWithPreOpen.preOpenMovers;
+  }
+
   const output = {
     updatedAt: new Date().toISOString(),
     news: news.length ? news : (existing.news || []),
     events,
-    fnoAlert: stripInternal(fnoAlert),
+    fnoAlert: stripInternal(fnoWithPreOpen),
   };
   if (existing.nightlyPrep) output.nightlyPrep = existing.nightlyPrep;
 
