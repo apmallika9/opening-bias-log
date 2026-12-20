@@ -1,0 +1,211 @@
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import dotenv from "dotenv";
+import { getKiteSession, istDateString } from "./kite-auth.js";
+import { fetchQuotes, loadNfoInstruments } from "./kite-data.js";
+import { fetchRssHeadlines } from "./rss.js";
+import { commitFeedToGithub, readFeed, writeFeed } from "./feed-store.js";
+import { PAGE_URL, esc, fmtNum, istTimeLabel, round2, sendTelegramMessages, signedPct } from "./format.js";
+
+dotenv.config();
+
+const INDEX_NAMES = new Set(["NIFTY", "BANKNIFTY", "FINNIFTY", "MIDCPNIFTY", "NIFTYNXT50"]);
+const LIQUID_UNIVERSE = 120;
+const TOP_N = 5;
+
+const NEWS_FEEDS = [
+  {
+    tag: "Stocks in News",
+    url: "https://news.google.com/rss/search?q=stocks+in+news+today+India+NSE&hl=en-IN&gl=IN&ceid=IN:en",
+  },
+  {
+    tag: "Stocks in News",
+    url: "https://news.google.com/rss/search?q=stocks+to+watch+tomorrow+India&hl=en-IN&gl=IN&ceid=IN:en",
+  },
+  {
+    tag: "Stocks in News",
+    url: "https://news.google.com/rss/search?q=shares+in+focus+order+win+results+NSE&hl=en-IN&gl=IN&ceid=IN:en",
+  },
+];
+
+function currentStockFutures(instruments, today) {
+  const nearest = new Map();
+  for (const row of instruments) {
+    if (row.instrument_type !== "FUT" || INDEX_NAMES.has(row.name) || row.expiry < today) continue;
+    const current = nearest.get(row.name);
+    if (!current || row.expiry < current.expiry) nearest.set(row.name, row);
+  }
+  return [...nearest.values()];
+}
+
+function buildupTag(changePct, oiUp) {
+  if (oiUp === null) return "OI flat";
+  if (changePct >= 0) return oiUp ? "Long Buildup" : "Short Covering";
+  return oiUp ? "Short Buildup" : "Long Unwinding";
+}
+
+export async function runNightlyPrep(options = {}) {
+  const dryRun = Boolean(options.dryRun);
+  const session = await getKiteSession();
+  const instruments = await loadNfoInstruments(session);
+  const today = istDateString();
+  const futures = currentStockFutures(instruments, today);
+  const quotes = await fetchQuotes(session, futures.map((row) => `NFO:${row.tradingsymbol}`));
+
+  const existing = readFeed();
+  const baseline = existing.nightlyPrep?.oiDate && existing.nightlyPrep.oiDate < today
+    ? existing.nightlyPrep.oiMap || {}
+    : null;
+
+  const rows = [];
+  const oiMap = {};
+  for (const row of futures) {
+    const q = quotes[`NFO:${row.tradingsymbol}`];
+    const last = Number(q?.last_price);
+    const close = Number(q?.ohlc?.close);
+    const volume = Number(q?.volume) || 0;
+    const oi = Number(q?.oi) || 0;
+    if (!(last > 0) || !(close > 0)) continue;
+    oiMap[row.tradingsymbol] = oi;
+
+    let oiChange = null;
+    let oiUp = null;
+    let oiMethod = "estimate";
+    if (baseline && Number.isFinite(baseline[row.tradingsymbol])) {
+      oiChange = oi - baseline[row.tradingsymbol];
+      oiUp = oiChange === 0 ? null : oiChange > 0;
+      oiMethod = "previous-night";
+    } else {
+      // Kite quotes don't carry previous-day OI; position within today's OI range is the fallback read.
+      const low = Number(q?.oi_day_low) || 0;
+      const high = Number(q?.oi_day_high) || 0;
+      if (high > low) oiUp = oi >= (low + high) / 2;
+    }
+
+    rows.push({
+      symbol: row.name,
+      tradingsymbol: row.tradingsymbol,
+      last: round2(last),
+      changePct: round2(((last - close) / close) * 100),
+      // Kite zeroes volume outside the trading day, so OI value stands in as the liquidity measure.
+      liquidity: Math.round((volume || oi) * last),
+      oi,
+      oiChange,
+      oiMethod,
+      buildup: buildupTag(last - close, oiUp),
+    });
+  }
+
+  const liquid = rows.sort((a, b) => b.liquidity - a.liquidity).slice(0, LIQUID_UNIVERSE);
+  const gainers = liquid.filter((r) => r.changePct > 0).sort((a, b) => b.changePct - a.changePct).slice(0, TOP_N);
+  const losers = liquid.filter((r) => r.changePct < 0).sort((a, b) => a.changePct - b.changePct).slice(0, TOP_N);
+  const stocksInNews = await fetchRssHeadlines(NEWS_FEEDS, {
+    cutoffMs: Date.now() - 18 * 60 * 60 * 1000,
+    limit: 6,
+  });
+
+  const nightlyPrep = {
+    generatedAt: new Date().toISOString(),
+    istTime: istTimeLabel(),
+    oiBasis: baseline ? "previous-night" : "estimate",
+    universe: liquid.length,
+    gainers,
+    losers,
+    stocksInNews,
+    oiDate: today,
+    oiMap,
+  };
+
+  const feedJson = writeFeed({ ...existing, nightlyPrep });
+  const result = {
+    dryRun,
+    gainers: gainers.length,
+    losers: losers.length,
+    news: stocksInNews.length,
+    telegram: null,
+    github: null,
+  };
+
+  if (!dryRun) {
+    try {
+      result.telegram = await sendTelegramMessages([buildNightlyHtml(nightlyPrep)]);
+    } catch (err) {
+      result.telegram = { error: err.message };
+      console.warn(`Telegram nightly wrap failed: ${err.message}`);
+    }
+    try {
+      result.github = await commitFeedToGithub(feedJson, "chore: nightly F&O prep");
+    } catch (err) {
+      result.github = { error: err.message };
+      console.warn(`GitHub sync failed: ${err.message}`);
+    }
+  }
+
+  return { nightlyPrep, result };
+}
+
+function moverLine(row, idx) {
+  return `${idx + 1}. <b>${esc(row.symbol)}</b> ${signedPct(row.changePct)} · ₹${fmtNum(row.last, 1)} · ${esc(row.buildup)}`;
+}
+
+export function buildNightlyHtml(prep) {
+  const lines = [
+    "<b>🌙 NIGHTLY F&amp;O PREP</b>",
+    esc(prep.istTime),
+    "",
+    "<b>🚀 Top 5 F&amp;O Gainers</b>",
+    ...(prep.gainers.length ? prep.gainers.map(moverLine) : ["—"]),
+    "",
+    "<b>🔻 Top 5 F&amp;O Losers</b>",
+    ...(prep.losers.length ? prep.losers.map(moverLine) : ["—"]),
+  ];
+  if (prep.stocksInNews.length) {
+    lines.push("", "<b>📰 Stocks in News</b>");
+    for (const item of prep.stocksInNews) {
+      const text = item.text.length > 100 ? `${item.text.slice(0, 97)}…` : item.text;
+      lines.push(`• ${esc(text)}`);
+    }
+  }
+  lines.push(
+    "",
+    prep.oiBasis === "previous-night"
+      ? `<i>OI tags vs last night's snapshot · top ${prep.universe} liquid stock futures</i>`
+      : `<i>OI tags estimated from intraday OI range (baseline builds tonight) · top ${prep.universe} liquid stock futures</i>`,
+    `🔗 <a href="${esc(PAGE_URL)}">Open Bias Log</a>`,
+  );
+  return lines.join("\n");
+}
+
+async function triggerRemote(baseUrl) {
+  const secret = process.env.TRIGGER_SECRET;
+  if (!secret) throw new Error("TRIGGER_SECRET must be set to call the web service");
+  const res = await fetch(`${baseUrl.replace(/\/+$/, "")}/nightly-prep`, {
+    method: "POST",
+    headers: { "x-trigger-secret": secret },
+  });
+  console.log(res.status, await res.text());
+  if (!res.ok) process.exitCode = 1;
+}
+
+const isDirectRun = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isDirectRun) {
+  const dryRun = process.argv.includes("--dry-run");
+  const local = process.argv.includes("--local");
+  const remoteUrl = process.env.FEED_SERVER_URL;
+
+  const run = remoteUrl && !local && !dryRun
+    ? triggerRemote(remoteUrl)
+    : runNightlyPrep({ dryRun }).then(({ nightlyPrep, result }) => {
+      if (dryRun) {
+        console.log("--- Telegram nightly preview (not sent) ---");
+        console.log(buildNightlyHtml(nightlyPrep));
+        console.log("-------------------------------------------");
+      }
+      console.log(JSON.stringify(result, null, 2));
+    });
+
+  run.catch((err) => {
+    console.error(err);
+    process.exitCode = 1;
+  });
+}

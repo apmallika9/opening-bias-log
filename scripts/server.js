@@ -1,19 +1,19 @@
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import dotenv from "dotenv";
+import { FEED_PATH, ROOT } from "./feed-store.js";
+import { runNightlyPrep } from "./nightly-prep.js";
 import { runUpdateFeed } from "./update-feed.js";
 
 dotenv.config();
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const FEED_PATH = path.join(ROOT, "market-feed.json");
 const INDEX_PATH = path.join(ROOT, "index.html");
 const PORT = Number(process.env.PORT) || 3000;
 
-let memoryFeed = readFeedFromDisk();
-let updateInFlight = null;
+// Both jobs rewrite market-feed.json, so they run one at a time; repeat calls join the in-flight run.
+const inFlight = new Map();
+let jobQueue = Promise.resolve();
 
 function readFeedFromDisk() {
   try {
@@ -37,18 +37,22 @@ function send(res, status, body, headers = {}) {
   res.end(payload);
 }
 
-async function triggerUpdate() {
-  if (updateInFlight) return updateInFlight;
-  updateInFlight = runUpdateFeed({ dryRun: false })
-    .then(({ feed, result }) => {
-      memoryFeed = feed;
-      return result;
-    })
-    .finally(() => {
-      updateInFlight = null;
-    });
-  return updateInFlight;
+function runJob(name, job) {
+  if (inFlight.has(name)) return inFlight.get(name);
+  const run = jobQueue
+    .catch(() => {})
+    .then(job)
+    .then(({ result }) => result)
+    .finally(() => inFlight.delete(name));
+  jobQueue = run;
+  inFlight.set(name, run);
+  return run;
 }
+
+const JOBS = {
+  "/trigger": () => runJob("update-feed", () => runUpdateFeed({ dryRun: false })),
+  "/nightly-prep": () => runJob("nightly-prep", () => runNightlyPrep({ dryRun: false })),
+};
 
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
@@ -63,7 +67,7 @@ const server = http.createServer(async (req, res) => {
       const html = fs.readFileSync(INDEX_PATH, "utf8");
       res.writeHead(200, {
         "Content-Type": "text/html; charset=utf-8",
-        "Cache-Control": "no-store",
+        "Cache-Control": "no-cache",
       });
       res.end(html);
     } catch {
@@ -78,20 +82,18 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (req.method === "GET" && url.pathname === "/market-feed.json") {
-    memoryFeed = readFeedFromDisk();
-    send(res, 200, memoryFeed);
+    send(res, 200, readFeedFromDisk());
     return;
   }
 
-  if (req.method === "POST" && url.pathname === "/trigger") {
+  if (req.method === "POST" && JOBS[url.pathname]) {
     const secret = process.env.TRIGGER_SECRET;
-    const provided = req.headers["x-trigger-secret"];
-    if (!secret || provided !== secret) {
+    if (!secret || req.headers["x-trigger-secret"] !== secret) {
       send(res, 401, { ok: false, error: "unauthorized" });
       return;
     }
     try {
-      const result = await triggerUpdate();
+      const result = await JOBS[url.pathname]();
       send(res, 200, { ok: true, result });
     } catch (err) {
       send(res, 500, { ok: false, error: err.message });
@@ -103,6 +105,5 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(PORT, () => {
-  memoryFeed = readFeedFromDisk();
   console.log(`opening-bias-log server listening on ${PORT}`);
 });

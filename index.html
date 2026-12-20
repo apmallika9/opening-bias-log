@@ -767,15 +767,51 @@
         NEUTRAL: { emoji: "🟡", cls: "badge-bias-neutral" },
       };
       const style = styles[bias.side] || styles.NEUTRAL;
-      const trigger = bias.side === "NEUTRAL" && bias.trigger
-        ? `<div class="fno-metric">${escapeHtml(bias.trigger)}</div>`
-        : "";
+      const score = bias.score ? ` (${bias.score.bull}↑ / ${bias.score.bear}↓)` : "";
+      const plan = bias.suggestedStrike
+        ? `<div class="fno-metric">Strike: <strong>${escapeHtml(bias.suggestedStrike)}</strong> · Entry: ${escapeHtml(bias.entryTrigger || "—")}</div>
+           <div class="fno-metric">Target: ${escapeHtml(bias.targetZone || "—")} · SL: ${escapeHtml(bias.stopLoss || "—")}</div>`
+        : (bias.side === "NEUTRAL" && bias.trigger ? `<div class="fno-metric">${escapeHtml(bias.trigger)}</div>` : "");
+      const reason = bias.reason ? `<div class="fno-metric">${escapeHtml(bias.reason)}</div>` : "";
       return `
         <div class="fno-bias">
-          <span class="badge ${style.cls}">${style.emoji} Bias: ${escapeHtml(bias.label || bias.side)}</span>
-          ${trigger}
+          <span class="badge ${style.cls}">${style.emoji} Bias: ${escapeHtml(bias.label || bias.side)}${score}</span>
+          ${plan}
+          ${reason}
         </div>
       `;
+    }
+
+    function signedPctLabel(n) {
+      if (!isNum(n)) return "n/a";
+      const value = Number(n);
+      return `${value > 0 ? "+" : ""}${value.toFixed(2)}%`;
+    }
+
+    function isNum(n) {
+      return n !== null && n !== undefined && Number.isFinite(Number(n));
+    }
+
+    function renderEdgeMetrics(data) {
+      const f = data.futures;
+      const s = data.straddle;
+      const rows = [];
+      if (f) {
+        const basisChange = isNum(f.basisDelta) ? `15m ${signedDelta(f.basisDelta)}, ${f.basisTrend}` : "baseline";
+        rows.push(`Fut Basis: <strong>${signedDelta(f.basis)}</strong> (${escapeHtml(basisChange)})`);
+        const vwap = f.vwap > 0
+          ? ` vs VWAP ${formatNum(f.vwap, 1)}<strong>${f.aboveVwap ? " ▲" : " ▼"}</strong>`
+          : " (VWAP n/a)";
+        const depth = isNum(f.depthRatio) ? ` · Depth B/S <strong>${formatNum(f.depthRatio)}x</strong>` : "";
+        const vol = isNum(f.volumeVelocity) ? ` · Vol <strong>${formatNum(f.volumeVelocity, 1)}x</strong> avg` : "";
+        rows.push(`Fut ${formatNum(f.price, 1)}${vwap}${depth}${vol}`);
+      }
+      if (s) {
+        const pin = s.pinning ? " ⚠️ pinning" : "";
+        const skew = isNum(s.ivSkew) ? ` · IV skew <strong>${signedDelta(s.ivSkew)}</strong>` : "";
+        rows.push(`ATM ${escapeHtml(String(s.strike))} straddle: <strong>₹${formatNum(s.value, 1)}</strong> (15m ${signedPctLabel(s.changePct)})${pin}${skew}`);
+      }
+      return rows.map((row) => `<div class="fno-metric">${row}</div>`).join("");
     }
 
     function renderIndexCard(title, data) {
@@ -791,6 +827,7 @@
           <div class="fno-metric">Call Wall (Resistance): <strong>${escapeHtml(wallLabel(data.callWall))}</strong></div>
           <div class="fno-metric">Put Wall (Support): <strong>${escapeHtml(wallLabel(data.putWall))}</strong></div>
           <div class="fno-metric">OI Unwinding / Buildup: <strong>${escapeHtml(data.unwinding?.note || "—")}</strong></div>
+          ${renderEdgeMetrics(data)}
         </div>
       `;
     }
@@ -824,6 +861,11 @@
             <strong>Phase</strong>
             <div>${escapeHtml(alert.phaseLabel || alert.phase || "—")}</div>
           </div>
+          ${alert.heavyweights?.total ? `
+          <div class="morning-box">
+            <strong>Heavyweights Green</strong>
+            <div>${alert.heavyweights.green}/${alert.heavyweights.total}</div>
+          </div>` : ""}
         </div>
         <div class="fno-grid">
           ${renderIndexCard("NIFTY", alert.nifty)}

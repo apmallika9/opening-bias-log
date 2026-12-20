@@ -1,20 +1,36 @@
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import dotenv from "dotenv";
-import { getKiteAuthHeaders, getKiteSession, istDateString } from "./kite-auth.js";
+import { getKiteSession, istDateString } from "./kite-auth.js";
+import { contractsForExpiry, fetchQuotes, loadNfoInstruments, nearestExpiry, nearestFuture } from "./kite-data.js";
+import { fetchRssHeadlines } from "./rss.js";
+import { ROOT, commitFeedToGithub, readFeed, writeFeed } from "./feed-store.js";
+import {
+  PAGE_URL,
+  compactOi,
+  esc,
+  fmtExpiry,
+  fmtNum,
+  fmtStrike,
+  istTimeLabel,
+  round2,
+  sendTelegramMessages,
+  signed,
+  signedPct,
+  signedPts,
+} from "./format.js";
+
+export { istTimeLabel };
 
 dotenv.config();
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const FEED_PATH = path.join(ROOT, "market-feed.json");
 const EVENTS_SEED_PATH = path.join(ROOT, "events-seed.json");
-const PAGE_URL = process.env.PUBLIC_URL
-  || (process.env.RAILWAY_PUBLIC_DOMAIN ? `https://${process.env.RAILWAY_PUBLIC_DOMAIN}/` : "https://railway.app");
 const STRIKE_WINDOW = 1000;
-const QUOTE_BATCH = 400;
 const NEAR_WALL_RATIO = 0.5;
+const STRADDLE_CRUSH_PCT = -6;
+const VOLUME_HISTORY_LEN = 8;
+const IV_SKEW_STEPS = 2;
 
 const RSS_FEEDS = [
   {
@@ -31,74 +47,24 @@ const RSS_FEEDS = [
   },
 ];
 
-const INDEX_QUOTES = {
-  nifty: "NSE:NIFTY 50",
-  banknifty: "NSE:NIFTY BANK",
-  vix: "NSE:INDIA VIX",
+const VIX_QUOTE = "NSE:INDIA VIX";
+
+const INDEX_CONFIG = {
+  NIFTY: { title: "NIFTY", spotKey: "NSE:NIFTY 50", strikeStep: 50 },
+  BANKNIFTY: { title: "BANK NIFTY", spotKey: "NSE:NIFTY BANK", strikeStep: 100 },
 };
 
-function decodeEntities(str) {
-  return str
-    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .trim();
-}
-
-function parseRssItems(xml, tag, cutoffMs) {
-  const items = [];
-  const itemRegex = /<item>([\s\S]*?)<\/item>/gi;
-  let match;
-  while ((match = itemRegex.exec(xml)) !== null) {
-    const block = match[1];
-    const titleMatch = /<title>([\s\S]*?)<\/title>/i.exec(block);
-    const pubDateMatch = /<pubDate>([\s\S]*?)<\/pubDate>/i.exec(block);
-    if (!titleMatch) continue;
-
-    const rawTitle = decodeEntities(titleMatch[1]);
-    const cleanedTitle = rawTitle.replace(/\s+-\s+[^-]+$/, "").trim();
-    const pubMs = pubDateMatch ? Date.parse(decodeEntities(pubDateMatch[1])) : Date.now();
-
-    if (!Number.isNaN(pubMs) && pubMs < cutoffMs) continue;
-    if (cleanedTitle) {
-      items.push({ tag, text: cleanedTitle, pubMs: Number.isNaN(pubMs) ? Date.now() : pubMs });
-    }
-  }
-  return items;
-}
+const HEAVYWEIGHTS = [
+  { key: "NSE:HDFCBANK", short: "HDFC" },
+  { key: "NSE:ICICIBANK", short: "ICICI" },
+  { key: "NSE:RELIANCE", short: "RIL" },
+  { key: "NSE:INFY", short: "INFY" },
+  { key: "NSE:TCS", short: "TCS" },
+  { key: "NSE:BHARTIARTL", short: "AIRTEL" },
+];
 
 async function fetchNews() {
-  const now = Date.now();
-  const cutoffMs = now - 18 * 60 * 60 * 1000;
-  const collected = [];
-
-  for (const feed of RSS_FEEDS) {
-    try {
-      const res = await fetch(feed.url, {
-        headers: { "User-Agent": "Mozilla/5.0 (compatible; MarketPreOpenBot/1.0)" },
-      });
-      if (!res.ok) continue;
-      const xml = await res.text();
-      collected.push(...parseRssItems(xml, feed.tag, cutoffMs));
-    } catch {
-      // Keep running even if one feed temporarily fails
-    }
-  }
-
-  const seen = new Set();
-  return collected
-    .sort((a, b) => b.pubMs - a.pubMs)
-    .filter((item) => {
-      const key = item.text.toLowerCase();
-      if (seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    })
-    .slice(0, 8)
-    .map(({ tag, text }) => ({ tag, text }));
+  return fetchRssHeadlines(RSS_FEEDS, { cutoffMs: Date.now() - 18 * 60 * 60 * 1000, limit: 8 });
 }
 
 function loadEvents() {
@@ -111,28 +77,8 @@ function loadEvents() {
     .sort((a, b) => (a.date || "").localeCompare(b.date || ""));
 }
 
-function readExistingFeed() {
-  try {
-    if (!fs.existsSync(FEED_PATH)) return {};
-    return JSON.parse(fs.readFileSync(FEED_PATH, "utf8"));
-  } catch {
-    return {};
-  }
-}
-
-function istParts(date = new Date()) {
-  const parts = new Intl.DateTimeFormat("en-GB", {
-    timeZone: "Asia/Kolkata",
-    weekday: "short",
-    year: "numeric",
-    month: "short",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: true,
-  }).formatToParts(date);
-  const get = (type) => parts.find((p) => p.type === type)?.value || "";
-  const hour24 = Number(new Intl.DateTimeFormat("en-GB", {
+function istMinutes(date = new Date()) {
+  const hour = Number(new Intl.DateTimeFormat("en-GB", {
     timeZone: "Asia/Kolkata",
     hour: "2-digit",
     hour12: false,
@@ -141,12 +87,7 @@ function istParts(date = new Date()) {
     timeZone: "Asia/Kolkata",
     minute: "2-digit",
   }).format(date));
-  return {
-    weekday: get("weekday"),
-    hour24,
-    minute,
-    label: `${get("day")} ${get("month")} ${get("year")}, ${get("hour")}:${get("minute")} ${get("dayPeriod")} IST`,
-  };
+  return (hour % 24) * 60 + minute;
 }
 
 const WINDOW_START_MINS = 9 * 60;
@@ -154,18 +95,9 @@ const INTRADAY_START_MINS = 9 * 60 + 15;
 const POST_MARKET_START_MINS = 15 * 60 + 36;
 const WINDOW_END_MINS = 15 * 60 + 52;
 
-function istMinutes(now = new Date()) {
-  const { hour24, minute } = istParts(now);
-  return hour24 * 60 + minute;
-}
-
 export function isWithinAlertWindow(now = new Date()) {
   const mins = istMinutes(now);
   return mins >= WINDOW_START_MINS && mins <= WINDOW_END_MINS;
-}
-
-export function istTimeLabel(now = new Date()) {
-  return istParts(now).label;
 }
 
 function resolvePhase(now = new Date()) {
@@ -185,98 +117,7 @@ function phaseLabel(phase) {
   return "15-Min F&O Pulse";
 }
 
-function parseCsvLine(line) {
-  const cols = [];
-  let current = "";
-  let inQuotes = false;
-  for (let i = 0; i < line.length; i += 1) {
-    const ch = line[i];
-    if (ch === '"') {
-      if (inQuotes && line[i + 1] === '"') {
-        current += '"';
-        i += 1;
-      } else {
-        inQuotes = !inQuotes;
-      }
-    } else if (ch === "," && !inQuotes) {
-      cols.push(current.trim());
-      current = "";
-    } else {
-      current += ch;
-    }
-  }
-  cols.push(current.trim());
-  return cols;
-}
-
-function parseCsv(text) {
-  const lines = text.split(/\r?\n/).filter(Boolean);
-  if (!lines.length) return [];
-  const headers = parseCsvLine(lines[0]);
-  return lines.slice(1).map((line) => {
-    const cols = parseCsvLine(line);
-    const row = {};
-    headers.forEach((header, idx) => {
-      row[header] = (cols[idx] || "").trim();
-    });
-    return row;
-  });
-}
-
-async function loadNfoInstruments(session) {
-  const cachePath = path.join(os.tmpdir(), `kite-nfo-instruments-${istDateString()}.csv`);
-  if (fs.existsSync(cachePath)) {
-    return parseCsv(fs.readFileSync(cachePath, "utf8"));
-  }
-  const res = await fetch("https://api.kite.trade/instruments/NFO", {
-    headers: getKiteAuthHeaders(session),
-  });
-  if (!res.ok) {
-    throw new Error(`NFO instruments download failed (${res.status})`);
-  }
-  const csv = await res.text();
-  fs.writeFileSync(cachePath, csv);
-  return parseCsv(csv);
-}
-
-function nearestExpiry(instruments, name, today) {
-  const expiries = [...new Set(
-    instruments
-      .filter((row) => row.name === name && (row.instrument_type === "CE" || row.instrument_type === "PE") && row.expiry)
-      .map((row) => row.expiry),
-  )].filter((expiry) => expiry >= today).sort();
-  return expiries[0] || null;
-}
-
-function contractsForExpiry(instruments, name, expiry) {
-  return instruments.filter((row) => (
-    row.name === name
-    && row.expiry === expiry
-    && (row.instrument_type === "CE" || row.instrument_type === "PE")
-  ));
-}
-
-async function fetchQuotes(session, instruments) {
-  const quotes = {};
-  for (let i = 0; i < instruments.length; i += QUOTE_BATCH) {
-    const batch = instruments.slice(i, i + QUOTE_BATCH);
-    const params = new URLSearchParams();
-    for (const key of batch) params.append("i", key);
-    const res = await fetch(`https://api.kite.trade/quote?${params.toString()}`, {
-      headers: getKiteAuthHeaders(session),
-    });
-    const body = await res.json();
-    if (!res.ok || body?.status !== "success") {
-      throw new Error(body?.message || `Quote fetch failed (${res.status})`);
-    }
-    Object.assign(quotes, body.data || {});
-  }
-  return quotes;
-}
-
-function round2(n) {
-  return Math.round((Number(n) || 0) * 100) / 100;
-}
+/* ---------- Option chain core ---------- */
 
 function nearestStrike(strikes, spot) {
   return strikes.reduce((best, strike) => (
@@ -300,19 +141,6 @@ function computeMaxPain(strikes, chain) {
     }
   }
   return bestStrike;
-}
-
-function compactOi(n, { signed = false } = {}) {
-  const v = Number(n);
-  if (n === null || n === undefined || !Number.isFinite(v)) return "—";
-  const abs = Math.abs(v);
-  const sign = v < 0 ? "-" : (signed && v > 0 ? "+" : "");
-  let body;
-  if (abs >= 1e7) body = `${(abs / 1e7).toFixed(2)} Cr`;
-  else if (abs >= 1e5) body = `${(abs / 1e5).toFixed(1)}L`;
-  else if (abs >= 1e3) body = `${(abs / 1e3).toFixed(1)}K`;
-  else body = String(Math.round(abs));
-  return `${sign}${body}`;
 }
 
 function oiChangeFor(priorMap, strike, side, oi) {
@@ -348,22 +176,6 @@ function nearWallFrom(strikes, chain, spot, side, priorMap, outerWall) {
   return outerWall;
 }
 
-function computeBias({ spot, maxPain, pcr, pcrDelta, unwinding, nearCallWall, nearPutWall }) {
-  const callUnwinding = unwinding?.signal === "UNWINDING" && unwinding.type === "CE";
-  const putUnwinding = unwinding?.signal === "UNWINDING" && unwinding.type === "PE";
-  const bullish = (pcr >= 1.05 || pcrDelta >= 0.05) && (spot > maxPain || callUnwinding);
-  const bearish = (pcr <= 0.75 || pcrDelta <= -0.05) && (spot < maxPain || putUnwinding);
-  const trigger = `Lean CE above ${fmtStrike(nearCallWall?.strike)} | PE below ${fmtStrike(nearPutWall?.strike)}`;
-
-  if (bullish && !bearish) {
-    return { side: "CE", label: "CE (Buy Dips / Breakout)", trigger };
-  }
-  if (bearish && !bullish) {
-    return { side: "PE", label: "PE (Sell Rallies / Breakdown)", trigger };
-  }
-  return { side: "NEUTRAL", label: "NEUTRAL / RANGE", trigger };
-}
-
 function detectUnwinding(strikes, chain, spot, priorMap) {
   if (!priorMap) {
     return {
@@ -382,18 +194,8 @@ function detectUnwinding(strikes, chain, spot, priorMap) {
   for (const strike of nearby) {
     const row = chain.get(strike);
     const prior = priorMap?.[String(strike)] || { ce: 0, pe: 0 };
-    candidates.push({
-      strike,
-      type: "CE",
-      oi: row.ceOi,
-      oiChange: row.ceOi - (prior.ce || 0),
-    });
-    candidates.push({
-      strike,
-      type: "PE",
-      oi: row.peOi,
-      oiChange: row.peOi - (prior.pe || 0),
-    });
+    candidates.push({ strike, type: "CE", oi: row.ceOi, oiChange: row.ceOi - (prior.ce || 0) });
+    candidates.push({ strike, type: "PE", oi: row.peOi, oiChange: row.peOi - (prior.pe || 0) });
   }
   const unwinding = candidates
     .filter((c) => c.oiChange < 0)
@@ -416,7 +218,249 @@ function detectUnwinding(strikes, chain, spot, priorMap) {
   };
 }
 
-function buildIndexAlert(name, instruments, quotes, spot, priorIndex, today) {
+/* ---------- Edge 1 + 4: futures basis, VWAP, depth, volume velocity ---------- */
+
+function futuresSignal(futRow, futQuote, spot, priorFutures) {
+  const price = Number(futQuote?.last_price);
+  if (!futRow || !(price > 0)) return null;
+
+  const vwap = Number(futQuote.average_price) || 0;
+  const buyQty = Number(futQuote.buy_quantity) || 0;
+  const sellQty = Number(futQuote.sell_quantity) || 0;
+  const volume = Number(futQuote.volume) || 0;
+  const basis = round2(price - spot);
+
+  // Only compare against the same contract so the month-end roll doesn't fake a basis jump.
+  const prior = priorFutures?.symbol === futRow.tradingsymbol ? priorFutures : null;
+  const basisDelta = prior && Number.isFinite(prior.basis) ? round2(basis - prior.basis) : null;
+  let basisTrend = "baseline";
+  if (basisDelta !== null) {
+    basisTrend = basisDelta > 0 ? "expanding" : basisDelta < 0 ? "compressing" : "flat";
+  }
+
+  const history = Array.isArray(prior?.volumeHistory) ? prior.volumeHistory.slice(-VOLUME_HISTORY_LEN) : [];
+  const volumeDelta = prior && Number.isFinite(prior.volume) && volume >= prior.volume
+    ? volume - prior.volume
+    : null;
+  const avgDelta = history.length ? history.reduce((sum, v) => sum + v, 0) / history.length : null;
+  const volumeVelocity = volumeDelta !== null && avgDelta > 0 ? round2(volumeDelta / avgDelta) : null;
+
+  return {
+    symbol: futRow.tradingsymbol,
+    expiry: futRow.expiry,
+    price: round2(price),
+    vwap: round2(vwap),
+    aboveVwap: vwap > 0 ? price > vwap : null,
+    basis,
+    basisDelta,
+    basisTrend,
+    buyQty,
+    sellQty,
+    depthRatio: sellQty > 0 ? round2(buyQty / sellQty) : null,
+    volume,
+    volumeDelta,
+    volumeVelocity,
+    volumeHistory: volumeDelta !== null ? [...history, volumeDelta].slice(-VOLUME_HISTORY_LEN) : history,
+  };
+}
+
+/* ---------- Edge 2: heavyweight breadth ---------- */
+
+function heavyweightBreadth(quotes) {
+  const stocks = HEAVYWEIGHTS.map(({ key, short }) => {
+    const last = Number(quotes[key]?.last_price);
+    const close = Number(quotes[key]?.ohlc?.close);
+    const changePct = last > 0 && close > 0 ? round2(((last - close) / close) * 100) : null;
+    return { symbol: key.replace("NSE:", ""), short, changePct };
+  });
+  const priced = stocks.filter((s) => s.changePct !== null);
+  return {
+    green: priced.filter((s) => s.changePct > 0).length,
+    total: priced.length,
+    stocks,
+  };
+}
+
+/* ---------- Edge 3: ATM straddle velocity + IV skew (Black-76) ---------- */
+
+function normCdf(x) {
+  const t = 1 / (1 + 0.2316419 * Math.abs(x));
+  const d = 0.3989422804014327 * Math.exp((-x * x) / 2);
+  const p = d * t * (0.31938153 + t * (-0.356563782 + t * (1.781477937 + t * (-1.821255978 + t * 1.330274429))));
+  return x >= 0 ? 1 - p : p;
+}
+
+function black76(forward, strike, years, sigma, type) {
+  const sq = sigma * Math.sqrt(years);
+  const d1 = (Math.log(forward / strike) + 0.5 * sigma * sigma * years) / sq;
+  const d2 = d1 - sq;
+  return type === "CE"
+    ? forward * normCdf(d1) - strike * normCdf(d2)
+    : strike * normCdf(-d2) - forward * normCdf(-d1);
+}
+
+function impliedVol(price, forward, strike, years, type) {
+  if (!(price > 0) || !(forward > 0) || !(strike > 0) || !(years > 0)) return null;
+  const intrinsic = type === "CE" ? Math.max(0, forward - strike) : Math.max(0, strike - forward);
+  if (price <= intrinsic) return null;
+  let lo = 0.005;
+  let hi = 3;
+  if (black76(forward, strike, years, hi, type) < price) return null;
+  for (let i = 0; i < 60; i += 1) {
+    const mid = (lo + hi) / 2;
+    if (black76(forward, strike, years, mid, type) > price) hi = mid;
+    else lo = mid;
+  }
+  return round2(((lo + hi) / 2) * 100);
+}
+
+function yearsToExpiry(expiry, now = new Date()) {
+  const expiryMs = Date.parse(`${expiry}T15:30:00+05:30`);
+  // Floor at 30 minutes so expiry-day IV doesn't blow up near the close.
+  const ms = Math.max(expiryMs - now.getTime(), 30 * 60 * 1000);
+  return ms / (365 * 24 * 60 * 60 * 1000);
+}
+
+function straddleSignal(strikes, chain, spot, expiry, priorStraddle) {
+  const atm = nearestStrike(strikes, spot);
+  const row = chain.get(atm);
+  if (!(row?.ceLtp > 0) || !(row?.peLtp > 0)) return null;
+
+  const value = round2(row.ceLtp + row.peLtp);
+  const comparable = priorStraddle?.strike === atm && priorStraddle?.value > 0;
+  const changePct = comparable ? round2(((value - priorStraddle.value) / priorStraddle.value) * 100) : null;
+
+  const step = strikes.length > 1 ? strikes[1] - strikes[0] : 50;
+  const forward = atm + row.ceLtp - row.peLtp;
+  const years = yearsToExpiry(expiry);
+  const callStrike = atm + IV_SKEW_STEPS * step;
+  const putStrike = atm - IV_SKEW_STEPS * step;
+  const callIv = impliedVol(chain.get(callStrike)?.ceLtp, forward, callStrike, years, "CE");
+  const putIv = impliedVol(chain.get(putStrike)?.peLtp, forward, putStrike, years, "PE");
+
+  return {
+    strike: atm,
+    ceLtp: round2(row.ceLtp),
+    peLtp: round2(row.peLtp),
+    value,
+    changePct,
+    pinning: changePct !== null && changePct <= STRADDLE_CRUSH_PCT,
+    atmIv: impliedVol(row.ceLtp, forward, atm, years, "CE"),
+    callIv,
+    putIv,
+    callIvStrike: callStrike,
+    putIvStrike: putStrike,
+    ivSkew: callIv !== null && putIv !== null ? round2(putIv - callIv) : null,
+  };
+}
+
+/* ---------- Bias engine: 3 of 4 groups, straddle crush forces NO TRADE ---------- */
+
+function edgeSummary({ futures, heavyweights, straddle }) {
+  const basis = futures
+    ? `Basis ${futures.basisTrend}${futures.basisDelta !== null ? ` ${signed(futures.basisDelta, 1)}` : ""}`
+    : "Basis n/a";
+  const hw = heavyweights?.total ? `HW ${heavyweights.green}/${heavyweights.total}` : "HW n/a";
+  const strad = straddle ? `Straddle ${signedPct(straddle.changePct)}` : "Straddle n/a";
+  let vwap = "VWAP n/a";
+  if (futures?.aboveVwap !== null && futures?.aboveVwap !== undefined) {
+    const depth = futures.depthRatio !== null ? ` · Depth ${fmtNum(futures.depthRatio)}x` : "";
+    vwap = `VWAP ${futures.aboveVwap ? "▲" : "▼"}${depth}`;
+  }
+  return `${basis} · ${hw} · ${strad} · ${vwap}`;
+}
+
+function computeBias({ name, spot, maxPain, pcr, pcrDelta, unwinding, callWall, putWall, nearCallWall, nearPutWall, futures, heavyweights, straddle, chain }) {
+  const { strikeStep } = INDEX_CONFIG[name];
+  const callUnwinding = unwinding?.signal === "UNWINDING" && unwinding.type === "CE";
+  const putUnwinding = unwinding?.signal === "UNWINDING" && unwinding.type === "PE";
+  const delta = Number(pcrDelta) || 0;
+  const hwGreen = heavyweights?.total ? heavyweights.green : null;
+
+  const groups = {
+    oiFlow: {
+      bull: pcr >= 1.05 || delta >= 0.04 || callUnwinding,
+      bear: pcr <= 0.78 || delta <= -0.04 || putUnwinding,
+    },
+    maxPain: { bull: spot > maxPain, bear: spot < maxPain },
+    futures: {
+      bull: futures?.basisDelta > 0 && futures?.aboveVwap === true,
+      bear: futures?.basisDelta < 0 && futures?.aboveVwap === false,
+    },
+    breadth: {
+      bull: hwGreen !== null && hwGreen >= 4 && futures?.buyQty > futures?.sellQty,
+      bear: hwGreen !== null && hwGreen <= 2 && futures?.sellQty > futures?.buyQty,
+    },
+  };
+  const bullCount = Object.values(groups).filter((g) => g.bull).length;
+  const bearCount = Object.values(groups).filter((g) => g.bear).length;
+  const pinning = Boolean(straddle?.pinning);
+
+  let side = "NEUTRAL";
+  if (!pinning && bullCount >= 3 && bullCount > bearCount) side = "CE";
+  else if (!pinning && bearCount >= 3 && bearCount > bullCount) side = "PE";
+
+  const nearR = nearCallWall?.strike;
+  const nearS = nearPutWall?.strike;
+  const trigger = `CE above ${fmtStrike(nearR)} | PE below ${fmtStrike(nearS)}`;
+  const base = {
+    side,
+    score: { bull: bullCount, bear: bearCount },
+    groups: Object.fromEntries(Object.entries(groups).map(([k, g]) => [k, g.bull ? "bull" : g.bear ? "bear" : "none"])),
+    pinning,
+    trigger,
+    edgeSummary: edgeSummary({ futures, heavyweights, straddle }),
+  };
+
+  if (side === "CE") {
+    const strike = Math.floor(spot / strikeStep) * strikeStep;
+    const t1 = nearR + strikeStep;
+    const t2 = Math.max(callWall?.strike || 0, nearR + 2 * strikeStep);
+    return {
+      ...base,
+      label: "CE",
+      suggestedStrike: `${fmtStrike(strike)} CE`,
+      suggestedPremium: chain.get(strike)?.ceLtp ? round2(chain.get(strike).ceLtp) : null,
+      entryTrigger: `5-min close above ${fmtStrike(nearR)}`,
+      targetZone: `${fmtStrike(t1)}–${fmtStrike(t2)}`,
+      stopLoss: `Index 5-min close below ${fmtStrike(nearS)}`,
+    };
+  }
+  if (side === "PE") {
+    const strike = Math.ceil(spot / strikeStep) * strikeStep;
+    const t1 = nearS - strikeStep;
+    const t2 = Math.min(putWall?.strike || Infinity, nearS - 2 * strikeStep);
+    return {
+      ...base,
+      label: "PE",
+      suggestedStrike: `${fmtStrike(strike)} PE`,
+      suggestedPremium: chain.get(strike)?.peLtp ? round2(chain.get(strike).peLtp) : null,
+      entryTrigger: `5-min close below ${fmtStrike(nearS)}`,
+      targetZone: `${fmtStrike(t1)}–${fmtStrike(t2)}`,
+      stopLoss: `Index 5-min close above ${fmtStrike(nearR)}`,
+    };
+  }
+  const ceBreakout = Math.floor(spot / strikeStep) * strikeStep;
+  const peBreakdown = Math.ceil(spot / strikeStep) * strikeStep;
+  return {
+    ...base,
+    label: "NEUTRAL / NO TRADE",
+    suggestedStrike: "NONE — Stay Flat",
+    suggestedPremium: null,
+    breakoutStrike: `${fmtStrike(ceBreakout)} CE`,
+    breakdownStrike: `${fmtStrike(peBreakdown)} PE`,
+    entryTrigger: `${fmtStrike(ceBreakout)} CE only above ${fmtStrike(nearR)} | ${fmtStrike(peBreakdown)} PE only below ${fmtStrike(nearS)}`,
+    targetZone: `Range ${fmtStrike(nearS)}–${fmtStrike(nearR)}`,
+    stopLoss: "N/A (flat)",
+    reason: pinning
+      ? `ATM straddle ${signedPct(straddle.changePct)} in 15m — sellers pinning / premium crush`
+      : `Only ${Math.max(bullCount, bearCount)}/4 groups aligned (need 3)`,
+  };
+}
+
+/* ---------- Per-index snapshot ---------- */
+
+function buildIndexAlert({ name, instruments, quotes, spot, futRow, prior, heavyweights, today }) {
   const expiry = nearestExpiry(instruments, name, today);
   if (!expiry) throw new Error(`No active ${name} expiry found`);
   const contracts = contractsForExpiry(instruments, name, expiry)
@@ -425,16 +469,17 @@ function buildIndexAlert(name, instruments, quotes, spot, priorIndex, today) {
   const chain = new Map();
   for (const row of contracts) {
     const strike = Number(row.strike);
-    if (!chain.has(strike)) chain.set(strike, { ceOi: 0, peOi: 0, ceKey: null, peKey: null });
+    if (!chain.has(strike)) chain.set(strike, { ceOi: 0, peOi: 0, ceLtp: 0, peLtp: 0 });
     const entry = chain.get(strike);
-    const key = `NFO:${row.tradingsymbol}`;
-    const oi = Number(quotes[key]?.oi || 0);
+    const q = quotes[`NFO:${row.tradingsymbol}`];
+    const oi = Number(q?.oi || 0);
+    const ltp = Number(q?.last_price || 0);
     if (row.instrument_type === "CE") {
       entry.ceOi = oi;
-      entry.ceKey = key;
+      entry.ceLtp = ltp;
     } else {
       entry.peOi = oi;
-      entry.peKey = key;
+      entry.peLtp = ltp;
     }
   }
 
@@ -451,10 +496,10 @@ function buildIndexAlert(name, instruments, quotes, spot, priorIndex, today) {
     oiMap[String(strike)] = { ce: row.ceOi, pe: row.peOi };
   }
 
+  const sameDay = prior?.snapshotDate === today;
+  const priorMap = sameDay ? prior?.oiMap : null;
   const pcr = callOi > 0 ? round2(putOi / callOi) : 0;
-  const priorPcr = Number(priorIndex?.pcr);
-  const sameDay = priorIndex?.snapshotDate === today;
-  const priorMap = sameDay ? priorIndex?.oiMap : null;
+  const priorPcr = Number(prior?.pcr);
   const pcrDelta = sameDay && Number.isFinite(priorPcr) ? round2(pcr - priorPcr) : 0;
 
   const maxPain = computeMaxPain(strikes, chain);
@@ -463,6 +508,8 @@ function buildIndexAlert(name, instruments, quotes, spot, priorIndex, today) {
   const nearCallWall = nearWallFrom(strikes, chain, spot, "CE", priorMap, callWall);
   const nearPutWall = nearWallFrom(strikes, chain, spot, "PE", priorMap, putWall);
   const unwinding = detectUnwinding(strikes, chain, spot, priorMap);
+  const futures = futuresSignal(futRow, quotes[`NFO:${futRow?.tradingsymbol}`], spot, sameDay ? prior?.futures : null);
+  const straddle = straddleSignal(strikes, chain, spot, expiry, sameDay ? prior?.straddle : null);
 
   return {
     expiry,
@@ -476,7 +523,12 @@ function buildIndexAlert(name, instruments, quotes, spot, priorIndex, today) {
     nearCallWall,
     nearPutWall,
     unwinding,
-    bias: computeBias({ spot, maxPain, pcr, pcrDelta, unwinding, nearCallWall, nearPutWall }),
+    futures,
+    straddle,
+    bias: computeBias({
+      name, spot, maxPain, pcr, pcrDelta, unwinding, callWall, putWall, nearCallWall, nearPutWall,
+      futures, heavyweights, straddle, chain,
+    }),
     snapshotDate: today,
     oiMap,
   };
@@ -492,44 +544,62 @@ async function buildFnoAlert(existingFeed) {
   const session = await getKiteSession();
   const instruments = await loadNfoInstruments(session);
   const today = istDateString();
-  const niftyExpiry = nearestExpiry(instruments, "NIFTY", today);
-  const bankExpiry = nearestExpiry(instruments, "BANKNIFTY", today);
-  if (!niftyExpiry || !bankExpiry) {
-    throw new Error("Could not resolve nearest NIFTY/BANKNIFTY expiry");
-  }
 
-  const indexKeys = Object.values(INDEX_QUOTES);
-  const indexQuotes = await fetchQuotes(session, indexKeys);
-  const niftySpot = Number(indexQuotes[INDEX_QUOTES.nifty]?.last_price);
-  const bankSpot = Number(indexQuotes[INDEX_QUOTES.banknifty]?.last_price);
-  const indiaVix = Number(indexQuotes[INDEX_QUOTES.vix]?.last_price);
-  if (!niftySpot || !bankSpot) {
+  const futRows = {
+    NIFTY: nearestFuture(instruments, "NIFTY", today),
+    BANKNIFTY: nearestFuture(instruments, "BANKNIFTY", today),
+  };
+  const underlyingKeys = [
+    INDEX_CONFIG.NIFTY.spotKey,
+    INDEX_CONFIG.BANKNIFTY.spotKey,
+    VIX_QUOTE,
+    ...HEAVYWEIGHTS.map((h) => h.key),
+    ...Object.values(futRows).filter(Boolean).map((row) => `NFO:${row.tradingsymbol}`),
+  ];
+  const underlying = await fetchQuotes(session, underlyingKeys);
+
+  const spots = {
+    NIFTY: Number(underlying[INDEX_CONFIG.NIFTY.spotKey]?.last_price),
+    BANKNIFTY: Number(underlying[INDEX_CONFIG.BANKNIFTY.spotKey]?.last_price),
+  };
+  if (!spots.NIFTY || !spots.BANKNIFTY) {
     throw new Error("Live NIFTY / BANKNIFTY spot quotes unavailable");
   }
 
   const optionKeys = [];
-  for (const [name, expiry, spot] of [
-    ["NIFTY", niftyExpiry, niftySpot],
-    ["BANKNIFTY", bankExpiry, bankSpot],
-  ]) {
+  for (const name of ["NIFTY", "BANKNIFTY"]) {
+    const expiry = nearestExpiry(instruments, name, today);
+    if (!expiry) throw new Error(`Could not resolve nearest ${name} expiry`);
     for (const row of contractsForExpiry(instruments, name, expiry)) {
-      if (Math.abs(Number(row.strike) - spot) <= STRIKE_WINDOW) {
+      if (Math.abs(Number(row.strike) - spots[name]) <= STRIKE_WINDOW) {
         optionKeys.push(`NFO:${row.tradingsymbol}`);
       }
     }
   }
+  const quotes = { ...underlying, ...(await fetchQuotes(session, optionKeys)) };
 
-  const optionQuotes = await fetchQuotes(session, optionKeys);
+  const heavyweights = heavyweightBreadth(quotes);
   const prior = existingFeed?.fnoAlert || {};
-  const nifty = buildIndexAlert("NIFTY", instruments, optionQuotes, niftySpot, prior.niftyInternal || prior.nifty, today);
-  const banknifty = buildIndexAlert("BANKNIFTY", instruments, optionQuotes, bankSpot, prior.bankniftyInternal || prior.banknifty, today);
+  const build = (name, priorIndex) => buildIndexAlert({
+    name,
+    instruments,
+    quotes,
+    spot: spots[name],
+    futRow: futRows[name],
+    prior: priorIndex,
+    heavyweights,
+    today,
+  });
+  const nifty = build("NIFTY", prior.niftyInternal || prior.nifty);
+  const banknifty = build("BANKNIFTY", prior.bankniftyInternal || prior.banknifty);
   const phase = resolvePhase();
 
   return {
     phase,
     phaseLabel: phaseLabel(phase),
-    istTime: istParts().label,
-    indiaVix: round2(indiaVix),
+    istTime: istTimeLabel(),
+    indiaVix: round2(Number(underlying[VIX_QUOTE]?.last_price)),
+    heavyweights,
     nifty: publicIndexAlert(nifty),
     banknifty: publicIndexAlert(banknifty),
     niftyInternal: nifty,
@@ -537,39 +607,7 @@ async function buildFnoAlert(existingFeed) {
   };
 }
 
-function fmtNum(n, digits = 2) {
-  if (!Number.isFinite(Number(n))) return "—";
-  return Number(n).toLocaleString("en-IN", { maximumFractionDigits: digits, minimumFractionDigits: digits });
-}
-
-function fmtStrike(n) {
-  if (n === null || n === undefined || !Number.isFinite(Number(n))) return "—";
-  return Number(n).toLocaleString("en-IN", { maximumFractionDigits: 0 });
-}
-
-function signed(n) {
-  const value = Number(n) || 0;
-  const prefix = value > 0 ? "+" : "";
-  return `${prefix}${fmtNum(value)}`;
-}
-
-function signedPts(n) {
-  const value = Math.round(Number(n) || 0);
-  return `${value > 0 ? "+" : ""}${value.toLocaleString("en-IN")}`;
-}
-
-function esc(str) {
-  return String(str ?? "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;");
-}
-
-function fmtExpiry(expiry) {
-  const date = new Date(`${expiry}T00:00:00Z`);
-  if (Number.isNaN(date.getTime())) return expiry || "—";
-  return date.toLocaleDateString("en-GB", { day: "2-digit", month: "short", timeZone: "UTC" });
-}
+/* ---------- Telegram ---------- */
 
 function wallShort(wall) {
   if (!wall) return "—";
@@ -593,22 +631,53 @@ const PHASE_GUARDRAILS = {
   POST_MARKET: "Log today's observation, thesis & lessons before tomorrow's open.",
 };
 
-function indexTelegramBlock(title, d) {
+function basisLine(f) {
+  if (!f) return "📈 Futures data unavailable";
+  let read = "baseline — 15m change from next run";
+  if (f.basisTrend === "expanding") read = `15m ${signed(f.basisDelta, 1)}, expanding → long buildup`;
+  else if (f.basisTrend === "compressing") read = `15m ${signed(f.basisDelta, 1)}, compressing → trap-rally risk`;
+  else if (f.basisTrend === "flat") read = "15m flat";
+  return `📈 Basis ${signed(f.basis, 1)} (${read})`;
+}
+
+function vwapLine(f) {
+  if (!f) return null;
+  const vwap = f.vwap > 0 ? ` vs VWAP ${fmtNum(f.vwap, 1)}${f.aboveVwap ? " ▲" : " ▼"}` : " (VWAP n/a)";
+  const depth = f.depthRatio !== null ? ` · Depth B/S ${fmtNum(f.depthRatio)}x` : "";
+  const vol = f.volumeVelocity !== null
+    ? ` · Vol ${fmtNum(f.volumeVelocity, 1)}x avg`
+    : f.volumeDelta > 0 ? ` · Vol +${compactOi(f.volumeDelta)}` : "";
+  return `⚖️ Fut ${fmtNum(f.price, 1)}${vwap}${depth}${vol}`;
+}
+
+function straddleLine(s) {
+  if (!s) return "🎚 ATM straddle unavailable";
+  const change = s.changePct !== null ? ` (15m ${signedPct(s.changePct)})` : "";
+  const pin = s.pinning ? " ⚠️ pinning" : "";
+  const skew = s.ivSkew !== null ? ` · Skew ${signed(s.ivSkew, 1)} vol${s.ivSkew > 0 ? " (puts rich)" : s.ivSkew < 0 ? " (calls rich)" : ""}` : "";
+  return `🎚 ATM ${fmtStrike(s.strike)} straddle ₹${fmtNum(s.value, 1)}${change}${pin}${skew}`;
+}
+
+function indexSnapshotBlock(title, d) {
   if (!d) return `<b>${title}</b>\nData unavailable`;
-  const bias = d.bias || { side: "NEUTRAL", label: "NEUTRAL / RANGE" };
-  const lines = [
+  return [
     `<b>${title}</b> ${fmtNum(d.spot)} · Exp ${esc(fmtExpiry(d.expiry))}`,
-    `${BIAS_EMOJI[bias.side] || "🟡"} Bias: <b>${esc(bias.label)}</b>`,
-  ];
-  if (bias.side === "NEUTRAL" && bias.trigger) lines.push(`↳ ${esc(bias.trigger)}`);
-  lines.push(
-    `Max Pain ${fmtStrike(d.maxPain)} (${signedPts(d.maxPainDistance)} pts)`,
-    `PCR ${fmtNum(d.pcr)} (15m Δ ${signed(d.pcrDelta)})`,
+    `Max Pain ${fmtStrike(d.maxPain)} (${signedPts(d.maxPainDistance)} pts) · PCR ${fmtNum(d.pcr)} (15m Δ ${signed(d.pcrDelta)})`,
     `Near: R ${fmtStrike(d.nearCallWall?.strike)} · S ${fmtStrike(d.nearPutWall?.strike)}`,
     `Walls: R ${wallShort(d.callWall)} · S ${wallShort(d.putWall)}`,
     `OI: ${esc(d.unwinding?.note || "—")}`,
-  );
-  return lines.join("\n");
+    esc(basisLine(d.futures)),
+    vwapLine(d.futures) ? esc(vwapLine(d.futures)) : null,
+    esc(straddleLine(d.straddle)),
+  ].filter(Boolean).join("\n");
+}
+
+function heavyweightLine(hw) {
+  if (!hw?.total) return "🏋 Heavyweights unavailable";
+  const parts = hw.stocks
+    .filter((s) => s.changePct !== null)
+    .map((s) => `${s.short} ${signed(s.changePct, 1)}`);
+  return `🏋 Heavyweights <b>${hw.green}/${hw.total}</b> green: ${esc(parts.join(" · "))}`;
 }
 
 function giftCues(news) {
@@ -622,99 +691,59 @@ function giftCues(news) {
     .join("\n");
 }
 
-function buildTelegramHtml(feed) {
+function buildSnapshotHtml(feed) {
   const alert = feed.fnoAlert || {};
   const phase = PHASE_HEADERS[alert.phase] ? alert.phase : "INTRADAY_15M";
   const lines = [
     `<b>${esc(PHASE_HEADERS[phase])}</b>`,
     `${esc(alert.istTime || "")} · VIX <b>${fmtNum(alert.indiaVix)}</b>`,
+    heavyweightLine(alert.heavyweights),
     "",
-    indexTelegramBlock("NIFTY", alert.nifty),
+    indexSnapshotBlock("NIFTY", alert.nifty),
     "",
-    indexTelegramBlock("BANK NIFTY", alert.banknifty),
+    indexSnapshotBlock("BANK NIFTY", alert.banknifty),
     "",
   ];
-
   if (phase === "PRE_MARKET") {
     const cues = giftCues(feed.news);
     if (cues) lines.push("🌐 <b>Cues</b>", cues, "");
   }
-
-  lines.push(
-    `🛡 <b>Guardrail:</b> ${esc(PHASE_GUARDRAILS[phase])}`,
-    `🔗 <a href="${esc(PAGE_URL)}">Open Bias Log</a>`,
-  );
+  lines.push(`🛡 <b>Guardrail:</b> ${esc(PHASE_GUARDRAILS[phase])}`);
   return lines.join("\n");
 }
 
-async function sendTelegram(feed) {
-  const token = process.env.TELEGRAM_BOT_TOKEN;
-  const chatId = process.env.TELEGRAM_CHAT_ID || "6030555886";
-  if (!token) {
-    console.warn("TELEGRAM_BOT_TOKEN not set; skipping Telegram alert");
-    return { skipped: true };
-  }
-  const res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      chat_id: chatId,
-      text: buildTelegramHtml(feed),
-      parse_mode: "HTML",
-      disable_web_page_preview: true,
-    }),
-  });
-  const body = await res.json();
-  if (!res.ok || !body.ok) {
-    throw new Error(body?.description || `Telegram send failed (${res.status})`);
-  }
-  return body;
+function indexBiasBlock(title, d) {
+  const bias = d?.bias;
+  if (!bias) return `<b>🎯 BIAS: NEUTRAL</b> · ${title}\nData unavailable`;
+  const premium = bias.suggestedPremium ? ` (₹${fmtNum(bias.suggestedPremium, 1)})` : "";
+  const lines = [
+    `<b>🎯 BIAS: ${esc(bias.label)}</b> ${BIAS_EMOJI[bias.side] || "🟡"} · ${title} (bull ${bias.score.bull}/4 · bear ${bias.score.bear}/4)`,
+    `Suggested Strike: <b>${esc(bias.suggestedStrike)}</b>${premium}`,
+    `Entry Trigger: ${esc(bias.entryTrigger)}`,
+    `Target Zone: ${esc(bias.targetZone)}`,
+    `Hard Stop-Loss: ${esc(bias.stopLoss)}`,
+    `4-Edge: ${esc(bias.edgeSummary)}`,
+  ];
+  if (bias.reason) lines.push(`↳ ${esc(bias.reason)}`);
+  return lines.join("\n");
 }
 
-async function githubRequest(url, token, options = {}) {
-  const res = await fetch(url, {
-    ...options,
-    headers: {
-      Accept: "application/vnd.github+json",
-      Authorization: `Bearer ${token}`,
-      "X-GitHub-Api-Version": "2022-11-28",
-      "User-Agent": "opening-bias-log",
-      ...(options.headers || {}),
-    },
-  });
-  const text = await res.text();
-  let json = null;
-  try { json = text ? JSON.parse(text) : null; } catch { json = { message: text }; }
-  return { res, json };
+function buildBiasHtml(feed) {
+  const alert = feed.fnoAlert || {};
+  return [
+    indexBiasBlock("NIFTY", alert.nifty),
+    "",
+    indexBiasBlock("BANK NIFTY", alert.banknifty),
+    "",
+    `🔗 <a href="${esc(PAGE_URL)}">Open Bias Log</a>`,
+  ].join("\n");
 }
 
-async function commitFeedToGithub(feedJson) {
-  const token = process.env.GITHUB_TOKEN;
-  const repo = process.env.GITHUB_REPO || "apmallika9/opening-bias-log";
-  if (!token) {
-    return { skipped: true, reason: "GITHUB_TOKEN not set" };
-  }
-
-  const contentsUrl = `https://api.github.com/repos/${repo}/contents/market-feed.json`;
-  const current = await githubRequest(`${contentsUrl}?ref=main`, token);
-  const sha = current.json?.sha;
-  const payload = {
-    message: "chore: update live market feed and F&O alert",
-    content: Buffer.from(feedJson, "utf8").toString("base64"),
-    branch: "main",
-  };
-  if (sha) payload.sha = sha;
-
-  const put = await githubRequest(contentsUrl, token, {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-  });
-  if (!put.res.ok) {
-    throw new Error(put.json?.message || `GitHub contents update failed (${put.res.status})`);
-  }
-  return put.json;
+export function buildTelegramMessages(feed) {
+  return [buildSnapshotHtml(feed), buildBiasHtml(feed)];
 }
+
+/* ---------- Feed assembly ---------- */
 
 function stripInternal(alert) {
   if (!alert) return alert;
@@ -728,7 +757,7 @@ function stripInternal(alert) {
 
 export async function runUpdateFeed(options = {}) {
   const dryRun = Boolean(options.dryRun);
-  const existing = readExistingFeed();
+  const existing = readFeed();
   const news = await fetchNews();
   const events = loadEvents();
 
@@ -747,9 +776,9 @@ export async function runUpdateFeed(options = {}) {
     events,
     fnoAlert: stripInternal(fnoAlert),
   };
+  if (existing.nightlyPrep) output.nightlyPrep = existing.nightlyPrep;
 
-  const feedJson = `${JSON.stringify(output, null, 2)}\n`;
-  fs.writeFileSync(FEED_PATH, feedJson);
+  const feedJson = writeFeed(output);
 
   const result = {
     dryRun,
@@ -765,7 +794,7 @@ export async function runUpdateFeed(options = {}) {
   const freshFno = Boolean(!fnoError && output.fnoAlert?.nifty);
   if (!dryRun && freshFno) {
     try {
-      result.telegram = await sendTelegram(output);
+      result.telegram = await sendTelegramMessages(buildTelegramMessages(output));
     } catch (err) {
       result.telegram = { error: err.message };
       console.warn(`Telegram alert failed: ${err.message}`);
@@ -795,8 +824,10 @@ if (isDirectRun) {
   runUpdateFeed({ dryRun })
     .then(({ feed, result }) => {
       if (dryRun && result.fno) {
-        console.log("--- Telegram preview (not sent) ---");
-        console.log(buildTelegramHtml(feed));
+        buildTelegramMessages(feed).forEach((msg, idx) => {
+          console.log(`--- Telegram message ${idx + 1} preview (not sent) ---`);
+          console.log(msg);
+        });
         console.log("-----------------------------------");
       }
       console.log(JSON.stringify(result, null, 2));

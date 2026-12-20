@@ -24,6 +24,9 @@ npm start
 - `GET /health`
 - `GET /market-feed.json`
 - `POST /trigger` with header `x-trigger-secret: <TRIGGER_SECRET>`
+- `POST /nightly-prep` with the same header
+
+`npm run nightly-prep -- --dry-run` previews the nightly wrap locally without sending Telegram.
 
 ## Railway ($5 Hobby Plan)
 
@@ -31,9 +34,10 @@ npm start
 2. On the web service, set **Custom Start Command** to `npm start` and **Healthcheck Path** to `/health` in the dashboard (`railway.toml` does not set them, so the cron service isn't affected).
 3. Add the environment variables below.
 4. Generate a public domain for the web service and open it. That URL is the app.
-5. Create a cron service (for example `fno-cron-worker`) from the same repo with start command `npm run trigger` and the cron schedule below. Give it `FEED_SERVER_URL` (the web service URL) and `TRIGGER_SECRET`.
+5. Create a cron service (for example `fno-cron-worker`) from the same repo with start command `npm run trigger` and the 15-minute schedule below. Give it `FEED_SERVER_URL` (the web service URL) and `TRIGGER_SECRET`.
+6. Create a second cron service (for example `nightly-prep-worker`) with start command `npm run nightly-prep`, schedule `32 15 * * 1-5` (9:02 PM IST), and the same `FEED_SERVER_URL` and `TRIGGER_SECRET`. Railway allows one schedule per service, which is why it is separate.
 
-The cron service must call the web service's `/trigger` and not run `npm run update-feed` itself. Each Railway service has its own disk, so a feed written by the cron container would never reach the web service that serves the page.
+Cron services must call the web service (`/trigger`, `/nightly-prep`) and never write the feed themselves. Each Railway service has its own disk, so a feed written by the cron container would never reach the web service that serves the page.
 
 ### Cron schedule
 
@@ -51,7 +55,32 @@ It fires every 15 minutes at `:02`, `:17`, `:32`, and `:47` IST. The script skip
 | 09:15–15:35 | `INTRADAY_15M` | 📊 15-MIN F&O PULSE |
 | 15:36–15:52 | `POST_MARKET` | 🏁 POST-MARKET EOD WRAP |
 
-Each alert shows a `CE`, `PE`, or `NEUTRAL / RANGE` bias per index, PCR with its 15-minute change, Max Pain distance, near-spot and outer OI walls in Lakhs/Crores, and one guardrail line.
+### What each run pulls and sends
+
+Each run quotes the nearest-expiry Nifty and Bank Nifty option chains (±1000 points), India VIX, the current-month NIFTY and BANKNIFTY futures, and six heavyweights (HDFCBANK, ICICIBANK, RELIANCE, INFY, TCS, BHARTIARTL). The 15-minute changes compare against the previous snapshot from the same day.
+
+| Signal | What it measures |
+| --- | --- |
+| Option chain | Max Pain and its distance, PCR with its 15m change, near and outer OI walls (Lakhs/Crores), largest ATM OI unwind or writing |
+| Futures basis | `future − spot` and its 15m change. Expanding suggests long buildup; compressing warns of a trap rally |
+| Heavyweights | How many of the six are green versus yesterday's close |
+| ATM straddle | ATM CE + PE premium and its 15m % change. A drop of 6% or more flags pinning/premium crush. Also shows put-minus-call IV skew two strikes out (Black-76) |
+| Futures VWAP and depth | Future versus its VWAP, the buy/sell depth ratio, and the 15m volume compared with its recent average |
+
+The bias needs 3 of 4 groups to agree, otherwise it is `NEUTRAL / NO TRADE`. A 6% or bigger straddle crush always forces `NEUTRAL / NO TRADE`.
+
+| Group | CE (bullish) | PE (bearish) |
+| --- | --- | --- |
+| OI flow | PCR ≥ 1.05, PCR 15m change ≥ +0.04, or near call OI unwinding | PCR ≤ 0.78, PCR 15m change ≤ −0.04, or near put OI unwinding |
+| Max Pain | Spot above Max Pain | Spot below Max Pain |
+| Futures | Basis expanding and future above VWAP | Basis compressing and future below VWAP |
+| Breadth | At least 4/6 heavyweights green and buy depth > sell depth | At most 2/6 green and sell depth > buy depth |
+
+Every run sends two Telegram messages back to back. The first is the snapshot: VIX, heavyweights, and each index's option chain plus edge lines. The second is the trade plan, starting with `🎯 BIAS: CE` / `PE` / `NEUTRAL / NO TRADE`, and shows the suggested strike, entry trigger, target zone, hard stop-loss, and a one-line 4-edge summary. CE suggests the ITM strike just below spot and PE the strike just above (50-point steps for Nifty, 100 for Bank Nifty). NEUTRAL says "NONE — Stay Flat" and lists the breakout and breakdown strikes.
+
+### Nightly prep (9:02 PM IST)
+
+`npm run nightly-prep` quotes the current-month futures of every F&O stock, keeps the 120 most liquid, and ranks the top 5 gainers and losers versus the previous close. Each mover is tagged Long Buildup, Short Covering, Short Buildup, or Long Unwinding. The tags compare against the previous night's stored OI. On the first night, which has no stored OI yet, they are estimated from the day's OI range. "Stocks in News" headlines are added from Google News RSS, the result is saved as `nightlyPrep` in `market-feed.json`, and the wrap is sent to Telegram. When `FEED_SERVER_URL` is set the script calls the web service's `/nightly-prep`; pass `--local` to run it in-process instead.
 
 ### Environment variables
 
@@ -67,15 +96,15 @@ Each alert shows a `CE`, `PE`, or `NEUTRAL / RANGE` bias per index, PCR with its
 | `TELEGRAM_CHAT_ID` | `6030555886` |
 | `GITHUB_TOKEN` | Optional. PAT with `contents:write`; omit it to skip GitHub commits entirely |
 | `GITHUB_REPO` | Optional. `apmallika9/opening-bias-log` |
-| `TRIGGER_SECRET` | Shared secret for `POST /trigger` (web service and cron service) |
+| `TRIGGER_SECRET` | Shared secret for `POST /trigger` and `POST /nightly-prep` (web service and both cron services) |
 | `PUBLIC_URL` | Optional. Link used in Telegram alerts; defaults to the Railway public domain |
-| `FEED_SERVER_URL` | Cron service only. Web service URL that `npm run trigger` calls |
+| `FEED_SERVER_URL` | Cron services only. Web service URL that `npm run trigger` and `npm run nightly-prep` call |
 | `PORT` | Set automatically by Railway |
 
 Kite access tokens are cached in the OS temp directory as `kite-session.json` and reused for the rest of the IST trading day. The NFO instruments CSV is cached the same way.
 
 ## UI
 
-Open the Railway URL and enable audio/desktop alerts. The page loads `./market-feed.json` from the same domain by default. The URL box is only an optional override, for example when you open the page from GitHub Pages. The banner polls every 60 seconds and shows a stale-data badge if the snapshot is more than 20 minutes old during 9:15 AM – 3:30 PM IST. Each index card shows the same `CE` / `PE` / `NEUTRAL` bias badge as Telegram.
+Open the Railway URL and enable audio/desktop alerts. The page loads `./market-feed.json` from the same domain by default. The URL box is only an optional override, for example when you open the page from GitHub Pages. The banner polls every 60 seconds and shows a stale-data badge if the snapshot is more than 20 minutes old during 9:15 AM – 3:30 PM IST. Each index card shows the same bias badge as Telegram with its score, suggested strike, entry, target and stop-loss, plus the futures basis, VWAP/depth/volume, and straddle/IV-skew lines. The page is served with `Cache-Control: no-cache`, so a redeploy shows up on the next reload.
 
 The existing GitHub Action still refreshes overnight RSS news and `events-seed.json` at 7:45 AM IST on weekdays.
