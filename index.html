@@ -770,8 +770,9 @@
       };
       const style = styles[bias.side] || styles.NEUTRAL;
       const score = bias.score ? ` (${bias.score.bull}↑ / ${bias.score.bear}↓)` : "";
+      const prem = isNum(bias.suggestedPremium) ? ` (₹${formatNum(bias.suggestedPremium, 1)})` : "";
       const plan = bias.suggestedStrike
-        ? `<div class="fno-metric">Strike: <strong>${escapeHtml(bias.suggestedStrike)}</strong> · Entry: ${escapeHtml(bias.entryTrigger || "—")}</div>
+        ? `<div class="fno-metric">Strike: <strong>${escapeHtml(bias.suggestedStrike)}${prem}</strong> · Entry: ${escapeHtml(bias.entryTrigger || "—")}</div>
            <div class="fno-metric">Target: ${escapeHtml(bias.targetZone || "—")} · SL: ${escapeHtml(bias.stopLoss || "—")}</div>`
         : (bias.side === "NEUTRAL" && bias.trigger ? `<div class="fno-metric">${escapeHtml(bias.trigger)}</div>` : "");
       const reason = bias.reason ? `<div class="fno-metric">${escapeHtml(bias.reason)}</div>` : "";
@@ -824,8 +825,9 @@
         <div class="fno-index">
           <h3>${title} · Exp ${escapeHtml(data.expiry || "—")}</h3>
           ${renderBiasBadge(data.bias)}
-          <div class="fno-metric">Spot: <strong>${formatNum(data.spot)}</strong> · Max Pain: <strong>${escapeHtml(String(data.maxPain ?? "—"))}</strong></div>
+          <div class="fno-metric">Spot: <strong>${formatNum(data.spot)}</strong> · Max Pain: <strong>${escapeHtml(String(data.maxPain ?? "—"))}</strong> (${signedInt(data.maxPainDistance)} pts)</div>
           <div class="fno-metric">PCR: <strong>${formatNum(data.pcr)}</strong> · 15m Δ: <strong>${signedDelta(data.pcrDelta)}</strong></div>
+          <div class="fno-metric">Near: <strong>R ${escapeHtml(String(data.nearCallWall?.strike ?? "—"))} · S ${escapeHtml(String(data.nearPutWall?.strike ?? "—"))}</strong></div>
           <div class="fno-metric">Call Wall (Resistance): <strong>${escapeHtml(wallLabel(data.callWall))}</strong></div>
           <div class="fno-metric">Put Wall (Support): <strong>${escapeHtml(wallLabel(data.putWall))}</strong></div>
           <div class="fno-metric">OI Unwinding / Buildup: <strong>${escapeHtml(data.unwinding?.note || "—")}</strong></div>
@@ -853,6 +855,41 @@
           <div class="fno-metric">Next-Morning Guardrail: <strong>${escapeHtml(poi.guardrail || "—")}</strong></div>
         </div>
       `;
+    }
+
+    function renderNightlyPrep(prep) {
+      if (!prep) return "";
+      const moverList = (rows) => (rows && rows.length
+        ? rows.map((r, i) => `<div class="fno-metric">${i + 1}. <strong>${escapeHtml(r.symbol)}</strong> ${signedPctLabel(r.changePct)} · ₹${formatNum(r.last, 1)} · ${escapeHtml(r.buildup || "—")}</div>`).join("")
+        : '<div class="fno-metric">—</div>');
+      const newsHtml = prep.stocksInNews?.length
+        ? `<div class="fno-index" style="margin-top:14px;">
+            <h3>📰 Stocks in News</h3>
+            ${prep.stocksInNews.map((item) => `<div class="fno-metric">• ${escapeHtml(item.text)}</div>`).join("")}
+          </div>`
+        : "";
+      return `
+        <div class="fno-grid" style="margin-top:14px;">
+          <div class="fno-index">
+            <h3>🚀 Top 5 F&amp;O Gainers · ${escapeHtml(prep.istTime || "")}</h3>
+            ${moverList(prep.gainers)}
+          </div>
+          <div class="fno-index">
+            <h3>🔻 Top 5 F&amp;O Losers</h3>
+            ${moverList(prep.losers)}
+          </div>
+        </div>
+        ${renderParticipantOi(prep.participantOi)}
+        ${newsHtml}
+      `;
+    }
+
+    function renderHeavyweightBreakdown(hw) {
+      if (!hw?.stocks?.length) return "";
+      const items = hw.stocks
+        .filter((s) => isNum(s.changePct))
+        .map((s) => `${escapeHtml(s.short)} ${Number(s.changePct) > 0 ? "+" : ""}${Number(s.changePct).toFixed(1)}%`);
+      return items.length ? `<div class="fno-metric" style="margin-top:4px;">${items.join(" · ")}</div>` : "";
     }
 
     function renderFnoBanner(feed) {
@@ -888,13 +925,14 @@
           <div class="morning-box">
             <strong>Heavyweights Green</strong>
             <div>${alert.heavyweights.green}/${alert.heavyweights.total}</div>
+            ${renderHeavyweightBreakdown(alert.heavyweights)}
           </div>` : ""}
         </div>
         <div class="fno-grid">
           ${renderIndexCard("NIFTY", alert.nifty)}
           ${renderIndexCard("BANK NIFTY", alert.banknifty)}
         </div>
-        ${renderParticipantOi(feed?.nightlyPrep?.participantOi)}
+        ${renderNightlyPrep(feed?.nightlyPrep)}
       `;
 
       if (alert.phase === "PRE_MARKET") {
