@@ -281,18 +281,8 @@
 
     <section class="card">
       <h2>Watch Levels</h2>
-      <div class="inputs">
-        <div>
-          <label for="input-above">Nifty Watch Above</label>
-          <input type="number" id="input-above" step="0.05" min="0" inputmode="decimal" />
-        </div>
-        <div>
-          <label for="input-below">Nifty Watch Below</label>
-          <input type="number" id="input-below" step="0.05" min="0" inputmode="decimal" />
-        </div>
-      </div>
+      <p class="sub">Set the NIFTY levels and what each break buys in the Level trigger box under Order Execution.</p>
       <div class="actions">
-        <button type="button" class="btn-primary" id="btn-save">Save Levels</button>
         <button type="button" id="btn-reset">Reset to OI Walls</button>
         <button type="button" id="btn-enabled">Pause Ticker</button>
         <span class="sub" id="action-status"></span>
@@ -382,26 +372,33 @@
 
       <div class="manual" id="level-actions">
         <div class="manual-head">
-          <span>Level trigger · what to buy when NIFTY breaks a level</span>
-          <span class="sub">applies on Save Limits</span>
+          <span>Level trigger · set the NIFTY level and what to buy when it breaks</span>
         </div>
         <div class="inputs">
           <div>
-            <label for="sel-level-above">Breaks above Watch Above →</label>
+            <label for="input-above">Nifty Watch Above · if NIFTY goes above</label>
+            <input type="number" id="input-above" step="0.05" min="0" inputmode="decimal" />
+            <label for="sel-level-above" style="margin-top:8px;">then buy</label>
             <select id="sel-level-above">
-              <option value="CE">Buy CE</option>
-              <option value="PE">Buy PE</option>
+              <option value="CE">CE</option>
+              <option value="PE">PE</option>
               <option value="OFF">Off (alert only)</option>
             </select>
           </div>
           <div>
-            <label for="sel-level-below">Breaks below Watch Below →</label>
+            <label for="input-below">Nifty Watch Below · if NIFTY goes below</label>
+            <input type="number" id="input-below" step="0.05" min="0" inputmode="decimal" />
+            <label for="sel-level-below" style="margin-top:8px;">then buy</label>
             <select id="sel-level-below">
-              <option value="PE">Buy PE</option>
-              <option value="CE">Buy CE</option>
+              <option value="PE">PE</option>
+              <option value="CE">CE</option>
               <option value="OFF">Off (alert only)</option>
             </select>
           </div>
+        </div>
+        <div class="actions">
+          <button type="button" class="btn-primary" id="btn-save">Save Levels &amp; Triggers</button>
+          <span class="sub" id="level-status"></span>
         </div>
       </div>
 
@@ -485,6 +482,7 @@
       inputMaxOrders: document.getElementById("input-max-orders"),
       inputLots: document.getElementById("input-lots"),
       btnExecSettings: document.getElementById("btn-exec-settings"),
+      levelStatus: document.getElementById("level-status"),
       selLevelAbove: document.getElementById("sel-level-above"),
       selLevelBelow: document.getElementById("sel-level-below"),
       manSpot: document.getElementById("man-spot"),
@@ -985,10 +983,48 @@
     els.inputAbove.addEventListener("input", () => { inputsDirty = true; });
     els.inputBelow.addEventListener("input", () => { inputsDirty = true; });
 
-    els.btnSave.addEventListener("click", () => postAction("./ws-watcher/levels", {
-      above: els.inputAbove.value === "" ? null : Number(els.inputAbove.value),
-      below: els.inputBelow.value === "" ? null : Number(els.inputBelow.value),
-    }, els.btnSave, "Levels saved"));
+    // One save for the NIFTY levels and what each break buys. The limits row is left untouched:
+    // the server keeps any limit it isn't sent.
+    async function saveLevelsAndTriggers() {
+      const secret = getSecret();
+      if (!secret) return;
+      els.btnSave.disabled = true;
+      els.levelStatus.textContent = "Saving…";
+      const send = async (path, body) => {
+        const res = await fetch(path, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "x-trigger-secret": secret },
+          body: JSON.stringify(body),
+        });
+        if (res.status === 401) {
+          localStorage.removeItem(TRIGGER_SECRET_KEY);
+          throw new Error("Invalid TRIGGER_SECRET — cleared. Try again.");
+        }
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.ok) throw new Error(data.error || `Failed (${res.status})`);
+        return data;
+      };
+      try {
+        await send("./ws-watcher/levels", {
+          above: els.inputAbove.value === "" ? null : Number(els.inputAbove.value),
+          below: els.inputBelow.value === "" ? null : Number(els.inputBelow.value),
+        });
+        const data = await send("./orders/settings", {
+          levelActions: { above: els.selLevelAbove.value, below: els.selLevelBelow.value },
+        });
+        inputsDirty = false;
+        execInputsDirty = false;
+        render(data.status);
+        els.levelStatus.textContent = "Levels & triggers saved";
+      } catch (err) {
+        els.levelStatus.textContent = err.message;
+      } finally {
+        els.btnSave.disabled = false;
+        setTimeout(() => { els.levelStatus.textContent = ""; }, 4000);
+      }
+    }
+
+    els.btnSave.addEventListener("click", saveLevelsAndTriggers);
 
     els.btnReset.addEventListener("click", () => postAction("./ws-watcher/levels/reset", {}, els.btnReset, "Reset to OI walls"));
 
