@@ -671,8 +671,8 @@
         els.inputLots.value = x.defaultLots;
         els.inputSl.value = x.stopLossPct ?? "";
         els.inputTarget.value = x.targetPct ?? "";
-        els.selLevelAbove.value = x.levelActions?.above ?? "CE";
-        els.selLevelBelow.value = x.levelActions?.below ?? "PE";
+        fillLevelActionSelect(els.selLevelAbove, manual.chain, x.levelActions?.above ?? "CE");
+        fillLevelActionSelect(els.selLevelBelow, manual.chain, x.levelActions?.below ?? "PE");
       }
       els.history.innerHTML = x.history?.length ? x.history.map(historyLine).join("") : "<div>No orders yet today.</div>";
       renderPaper(x.paper);
@@ -806,6 +806,50 @@
       sel.value = legs.some((l) => String(l.strike) === prev) ? prev : "";
     }
 
+    function fillLevelActionSelect(sel, data, savedValue) {
+      const ce = data?.ce || [];
+      const pe = data?.pe || [];
+      const targetVal = savedValue ?? sel.value;
+      const sig = `${ce.map((l) => l.strike).join(",")}|${pe.map((l) => l.strike).join(",")}|${targetVal}`;
+      if (sel.dataset.sig === sig) return;
+      sel.dataset.sig = sig;
+      sel.innerHTML = "";
+
+      const addOpt = (parent, value, label) => {
+        const opt = document.createElement("option");
+        opt.value = value;
+        opt.textContent = label;
+        parent.appendChild(opt);
+      };
+
+      const gAuto = document.createElement("optgroup");
+      gAuto.label = "Auto";
+      addOpt(gAuto, "CE", "ATM CE (auto)");
+      addOpt(gAuto, "PE", "ATM PE (auto)");
+      addOpt(gAuto, "OFF", "Off (alert only)");
+      sel.appendChild(gAuto);
+
+      if (ce.length) {
+        const gCe = document.createElement("optgroup");
+        gCe.label = "CE · 5 closest strikes";
+        for (const l of ce) addOpt(gCe, `CE:${l.strike}`, `${fmt(l.strike, 0)} CE${l.atm ? " · ATM" : ""}`);
+        sel.appendChild(gCe);
+      }
+
+      if (pe.length) {
+        const gPe = document.createElement("optgroup");
+        gPe.label = "PE · 5 closest strikes";
+        for (const l of pe) addOpt(gPe, `PE:${l.strike}`, `${fmt(l.strike, 0)} PE${l.atm ? " · ATM" : ""}`);
+        sel.appendChild(gPe);
+      }
+
+      if (targetVal && ![...sel.options].some((o) => o.value === targetVal)) {
+        const [type, k] = targetVal.split(":");
+        if (type && k) addOpt(sel, targetVal, `${fmt(Number(k), 0)} ${type} (saved)`);
+      }
+      if (targetVal) sel.value = targetVal;
+    }
+
     async function loadChain() {
       try {
         const res = await fetch("./orders/chain", { cache: "no-store" });
@@ -817,6 +861,8 @@
         els.manFetched.textContent = `updated ${data.fetchedAt}`;
         fillLegSelect(els.selPe, data.pe);
         fillLegSelect(els.selCe, data.ce);
+        fillLevelActionSelect(els.selLevelAbove, data, execInputsDirty ? els.selLevelAbove.value : (latestStatus?.executor?.levelActions?.above ?? els.selLevelAbove.value));
+        fillLevelActionSelect(els.selLevelBelow, data, execInputsDirty ? els.selLevelBelow.value : (latestStatus?.executor?.levelActions?.below ?? els.selLevelBelow.value));
         renderManualPreview();
       } catch (err) {
         els.manFetched.textContent = `Chain unavailable: ${err.message}`;

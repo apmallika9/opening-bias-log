@@ -405,10 +405,10 @@ async function buildContractOrder({ side = "BUY", optionType, strike, lots, trig
   };
 }
 
-function buildOrder(side, level, spot, optionType) {
+function buildOrder(side, level, spot, optionType, fixedStrike = null) {
   return buildContractOrder({
     optionType,
-    strike: Math.round(spot / STRIKE_STEP) * STRIKE_STEP,
+    strike: fixedStrike || Math.round(spot / STRIKE_STEP) * STRIKE_STEP,
     lots: state.defaultLots,
     trigger: { side, level, spot, event: "crossed" },
   });
@@ -755,10 +755,22 @@ function intSetting(value, current, min, max, label) {
 
 const LEVEL_ACTIONS = ["CE", "PE", "OFF"];
 
+function parseLevelAction(value) {
+  const v = String(value || "").toUpperCase().trim();
+  if (v === "OFF") return { off: true };
+  if (v === "CE" || v === "PE") return { off: false, optionType: v, strike: null };
+  const m = v.match(/^(CE|PE):(\d+)$/);
+  if (m) {
+    const strike = Number(m[2]);
+    if (strike > 0 && strike % STRIKE_STEP === 0) return { off: false, optionType: m[1], strike };
+  }
+  return null;
+}
+
 function levelActionSetting(value, current, label) {
   if (value === undefined || value === null || value === "") return current;
-  const v = String(value).toUpperCase();
-  if (!LEVEL_ACTIONS.includes(v)) throw new Error(`${label} must be CE, PE or OFF`);
+  const v = String(value).toUpperCase().trim();
+  if (!parseLevelAction(v)) throw new Error(`${label} must be CE, PE, OFF, or CE/PE:strike`);
   return v;
 }
 
@@ -803,8 +815,9 @@ export function closePaperTradeNow() {
 export function onLevelCross({ side, level, spot }) {
   return serial(async () => {
     rollDay();
-    const optionType = state.levelActions?.[side] || (side === "above" ? "CE" : "PE");
-    if (optionType === "OFF") return;
+    const rawAction = state.levelActions?.[side] || (side === "above" ? "CE" : "PE");
+    const parsed = parseLevelAction(rawAction) || { off: false, optionType: side === "above" ? "CE" : "PE", strike: null };
+    if (parsed.off) return;
     if (!inOrderWindow()) return;
     const isLive = state.mode === "LIVE";
     if (isLive) {
@@ -816,13 +829,14 @@ export function onLevelCross({ side, level, spot }) {
 
     let order;
     try {
-      order = await buildOrder(side, level, spot, optionType);
+      order = await buildOrder(side, level, spot, parsed.optionType, parsed.strike);
     } catch (err) {
       pushHistory({ type: "ERROR", mode: state.mode, error: err.message, timeIst: istTime(), at: new Date().toISOString() });
       notify();
       return;
     }
-    const why = `NIFTY crossed ${side === "above" ? "above Watch Above" : "below Watch Below"} ${fmtNum(level, 0)} (spot ${fmtNum(spot)}) → buy ${optionType}`;
+    const targetLabel = parsed.strike ? `${parsed.strike} ${parsed.optionType}` : `ATM ${parsed.optionType}`;
+    const why = `NIFTY crossed ${side === "above" ? "above Watch Above" : "below Watch Below"} ${fmtNum(level, 0)} (spot ${fmtNum(spot)}) → buy ${targetLabel}`;
 
     if (!isLive) {
       await simulatePaperEntry(order, why);
