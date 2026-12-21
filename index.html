@@ -1149,6 +1149,7 @@
       const stamps = [];
       if (preOpen?.istTime) stamps.push(`Pre-Open: ${preOpen.istTime}`);
       if (prep?.istTime) stamps.push(`Nightly: ${prep.istTime}`);
+      if (feed?.fnoAlert?.preOpenReview?.istTime) stamps.push(`Review: ${feed.fnoAlert.preOpenReview.istTime}`);
       els.moversStatus.textContent = stamps.length ? stamps.join(" · ") : "Waiting for 9:11 AM / 9:02 PM data";
 
       const renderPreOpenRows = (rows) => (rows && rows.length
@@ -1206,7 +1207,43 @@
         ${newsHtml}
       `;
 
-      els.moversContent.innerHTML = preOpenHtml + nightlyHtml;
+      const review = feed?.fnoAlert?.preOpenReview;
+      const verdictMeta = {
+        CONFIRMED: ["✅ as expected", "fnob-pos"],
+        MISSED: ["❌ missed", "fnob-neg"],
+        FLAT: ["➖ flat", ""],
+        NO_CALL: ["no call", ""],
+        SKIPPED: ["skipped", ""],
+      };
+      const renderReviewRows = (rows) => (rows && rows.length
+        ? rows.map((r, i) => {
+          if (r.verdict === "SKIPPED") {
+            return `<div class="fno-metric">${i + 1}. <strong>${escapeHtml(r.symbol)}</strong> · ${escapeHtml(r.reason)}</div>`;
+          }
+          const [label, tone] = verdictMeta[r.verdict] || [escapeHtml(r.verdict), ""];
+          return `<div class="fno-metric">${i + 1}. <strong>${escapeHtml(r.symbol)}</strong> 9:11 <span class="${toneClass(r.expectedGapPct)}">${signedPctLabel(r.expectedGapPct)}</span>${oiBadgeHtml(r.strengthTag)}`
+            + ` → day <span class="${toneClass(r.dayPct)}">${signedPctLabel(r.dayPct)}</span>`
+            + ` · vs 9:11 <span class="${toneClass(r.sincePreOpenPct)}">${signedPctLabel(r.sincePreOpenPct)}</span>`
+            + ` · <span class="${tone}">${label}</span></div>`;
+        }).join("")
+        : '<div class="fno-metric">Runs after 3:30 PM IST on the day of the 9:11 snapshot</div>');
+      const rs = review?.summary;
+      const reviewHtml = review ? `
+        <div class="movers-section-title">Pre-Open vs Close Review${review.date ? ` · ${escapeHtml(review.date)}` : ""}</div>
+        <div class="fno-grid" style="margin-top:0;">
+          <div class="fno-index">
+            <h3>📈 Gainers: expected vs happened</h3>
+            ${renderReviewRows(review.gainers)}
+          </div>
+          <div class="fno-index">
+            <h3>📉 Losers: expected vs happened</h3>
+            ${renderReviewRows(review.losers)}
+          </div>
+        </div>
+        ${rs ? `<div class="fno-metric" style="margin-top:8px;"><strong>Hit rate</strong> ${rs.hitRatePct === null ? "n/a" : `${Math.round(rs.hitRatePct)}% (${rs.confirmed}/${rs.confirmed + rs.missed})`} · Avg day move: gainers ${signedPctLabel(rs.gainers?.avgDayPct)}, losers ${signedPctLabel(rs.losers?.avgDayPct)}</div>` : ""}
+      ` : "";
+
+      els.moversContent.innerHTML = preOpenHtml + reviewHtml + nightlyHtml;
     }
 
     function renderFnoBanner(feed) {

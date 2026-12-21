@@ -23,7 +23,7 @@ function istDateOf(date) {
   }).format(date);
 }
 
-function quoteDate(quote) {
+export function quoteDate(quote) {
   const raw = quote?.last_trade_time || quote?.timestamp;
   if (!raw) return null;
   const d = new Date(raw);

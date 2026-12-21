@@ -5,6 +5,7 @@ import dotenv from "dotenv";
 import { FEED_PATH, ROOT } from "./feed-store.js";
 import { runNightlyPrep } from "./nightly-prep.js";
 import { runPreOpenMovers } from "./preopen-movers.js";
+import { runPreOpenReview } from "./preopen-review.js";
 import { runUpdateFeed } from "./update-feed.js";
 import {
   addSseClient,
@@ -106,6 +107,7 @@ const JOBS = {
   "/trigger": () => runJob("update-feed", () => runUpdateFeed({ dryRun: false })),
   "/nightly-prep": () => runJob("nightly-prep", () => runNightlyPrep({ dryRun: false })),
   "/preopen-movers": ({ force }) => runJob("preopen-movers", () => runPreOpenMovers({ dryRun: false, force })),
+  "/preopen-review": ({ force }) => runJob("preopen-review", () => runPreOpenReview({ dryRun: false, force })),
 };
 
 const WATCHER_ACTIONS = {

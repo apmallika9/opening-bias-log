@@ -37,6 +37,7 @@ npm start
 5. Create a cron service (for example `fno-cron-worker`) from the same repo with start command `npm run trigger` and the 15-minute schedule below. Give it `FEED_SERVER_URL` (the web service URL) and `TRIGGER_SECRET`.
 6. Create a second cron service (for example `nightly-prep-worker`) with start command `npm run nightly-prep`, schedule `32 15 * * 1-5` (9:02 PM IST), and the same `FEED_SERVER_URL` and `TRIGGER_SECRET`. Railway allows one schedule per service, which is why it is separate.
 7. Create a third cron service (for example `preopen-movers-worker`) with start command `npm run preopen-movers`, schedule `41 3 * * 1-5` (9:11 AM IST), and the same `FEED_SERVER_URL` and `TRIGGER_SECRET`.
+8. Create a fourth cron service (for example `preopen-review-worker`) with start command `npm run preopen-review`, schedule `10 10 * * 1-5` (3:40 PM IST), and the same `FEED_SERVER_URL` and `TRIGGER_SECRET`.
 
 Cron services must call the web service (`/trigger`, `/nightly-prep`) and never write the feed themselves. Each Railway service has its own disk, so a feed written by the cron container would never reach the web service that serves the page.
 
@@ -113,6 +114,16 @@ Executor status is included in `/ws-watcher/status` and the SSE stream, and is a
 `npm run preopen-movers` runs once on weekdays at 9:11 AM IST, after NSE's pre-open session has settled and before the 9:15 bell. It quotes the same liquid stock futures' cash lines (`NSE:SYMBOL`), ranks the Top 5 gainers and losers by gap versus the previous close, tags each with last night's OI buildup, and saves the result as `fnoAlert.preOpenMovers`. It then sends a short 🌅 Telegram message.
 
 If the quotes don't carry today's trade date (pre-open not published yet, or a market holiday), the job skips without saving or sending. Pass `--force` to override. Each 15-minute run keeps today's pre-open movers and drops yesterday's. `--dry-run` previews without saving or sending.
+
+### Pre-open vs close review (3:40 PM IST)
+
+`npm run preopen-review` runs once on weekdays after the close. It reads today's 9:11 Top 5 gainers and losers, quotes the same cash lines after the close, and compares what the 9:11 signal expected with what happened:
+
+- **Expected:** the 9:11 gap and strength tag. High Conviction and Heavy Supply expect the gap to hold. Thin / Fade Risk expects it to reverse. Moderate makes no call.
+- **Happened:** the day move versus the previous close, and the move since 9:11 (the 9:11 price to the close). A move under 0.5% counts as flat.
+- **Verdict:** ✅ as expected, ❌ missed, ➖ flat, or no call.
+
+It saves the result as `fnoAlert.preOpenReview`, shows it in the Movers card, and sends a 🔍 Telegram summary with the hit rate. It skips before 3:30 PM IST, if the stored snapshot isn't from today, or if the close quotes aren't from today's session. Pass `--force` to override. `--dry-run` previews without saving or sending.
 
 ### Nightly prep (9:02 PM IST)
 
