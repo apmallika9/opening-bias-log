@@ -116,6 +116,7 @@ function effectiveLevels() {
 }
 
 export function getWatcherStatus() {
+  seedLastTickFromFeed();
   return {
     enabled: state.enabled,
     connected: state.connected,
@@ -178,15 +179,23 @@ function buildTickSnapshot(price, prevClose, tickTimeIst) {
 function refreshTickDistances() {
   const cur = state.liveTicks.nifty;
   if (!cur || !(cur.lastPrice > 0)) return;
-  state.liveTicks.nifty = buildTickSnapshot(cur.lastPrice, cur.prevClose, cur.tickTimeIst);
+  const snap = buildTickSnapshot(cur.lastPrice, cur.prevClose, cur.tickTimeIst);
+  snap.fromFeed = cur.fromFeed;
+  state.liveTicks.nifty = snap;
 }
 
+// Shows the last feed spot while no live tick exists. Re-reads the feed whenever
+// the current value is itself a feed seed, so a refreshed feed replaces stale data.
 function seedLastTickFromFeed() {
-  if (state.liveTicks.nifty) return;
+  const cur = state.liveTicks.nifty;
+  if (cur && !cur.fromFeed) return;
   const fno = readFeed().fnoAlert;
   const spot = Number(fno?.nifty?.spot);
   if (!(spot > 0)) return;
-  state.liveTicks.nifty = buildTickSnapshot(spot, state.prevClose, fno?.istTime || "Last feed");
+  if (cur && cur.fromFeed && cur.tickTimeIst === (fno?.istTime || "Last feed") && cur.lastPrice === round2(spot)) return;
+  const snap = buildTickSnapshot(spot, state.prevClose, fno?.istTime || "Last feed");
+  snap.fromFeed = true;
+  state.liveTicks.nifty = snap;
 }
 
 export function setLevels({ above, below }) {
