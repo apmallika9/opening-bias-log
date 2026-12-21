@@ -186,7 +186,34 @@
     }
     .staged-title { font-weight: 800; color: var(--warn); margin-bottom: 4px; }
     .staged-order { font-size: 1.05rem; font-weight: 700; }
-    .inputs-sm { grid-template-columns: 1fr 1fr auto; align-items: end; }
+    .inputs-sm { grid-template-columns: 1fr 1fr 1fr 1fr auto; align-items: end; }
+    @media (max-width: 600px) { .inputs-sm { grid-template-columns: 1fr 1fr; } }
+    .open-trade {
+      border: 2px solid rgba(59, 130, 246, 0.6);
+      background: rgba(59, 130, 246, 0.08);
+      border-radius: 10px;
+      padding: 12px 14px;
+      margin: 10px 0;
+    }
+    .open-title { font-weight: 800; color: #93c5fd; margin-bottom: 6px; }
+    .open-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 8px; margin: 6px 0 10px; }
+    .open-grid div span { display: block; font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
+    .open-grid div strong { font-size: 1.02rem; }
+    .open-pnl { font-size: 1.5rem; font-weight: 800; }
+    .perf { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin: 12px 0 4px; }
+    @media (max-width: 600px) { .perf { grid-template-columns: 1fr 1fr; } }
+    .perf div { background: var(--card-2); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; }
+    .perf span { display: block; font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
+    .perf strong { font-size: 1.1rem; }
+    .table-wrap { overflow-x: auto; }
+    table.trades { width: 100%; border-collapse: collapse; font-size: 0.82rem; }
+    table.trades th, table.trades td { padding: 6px 8px; border-bottom: 1px solid var(--border); text-align: right; white-space: nowrap; }
+    table.trades th { color: var(--muted); font-weight: 600; font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.04em; }
+    table.trades th:nth-child(-n+2), table.trades td:nth-child(-n+2) { text-align: left; }
+    .reason { font-size: 0.72rem; font-weight: 700; padding: 2px 6px; border-radius: 6px; background: rgba(255, 255, 255, 0.08); }
+    .reason-TARGET_HIT { background: rgba(34, 197, 94, 0.18); color: var(--ok); }
+    .reason-SL_HIT { background: rgba(239, 68, 68, 0.2); color: var(--bad); }
+    .reason-EOD_TIME_EXIT, .reason-MANUAL_EXIT { background: rgba(245, 158, 11, 0.18); color: var(--warn); }
     .history div { font-size: 0.84rem; color: var(--muted); margin-bottom: 4px; }
     .history strong { color: var(--text); }
     .alerts div { font-size: 0.86rem; color: var(--muted); margin-bottom: 4px; }
@@ -262,7 +289,31 @@
         <span>Order window <strong id="order-window">09:15–15:15 IST</strong></span>
         <span>Static IP proxy <strong id="proxy-state">—</strong></span>
       </div>
-      <p class="sub" id="exec-rule">PAPER: a confirmed level cross fills a simulated ATM option buy. LIVE: a cross only stages the order and you confirm it here.</p>
+      <p class="sub" id="exec-rule">PAPER: a confirmed level cross buys the ATM option at the best ask (limit ask + 1.5), then auto-exits on SL, target or 15:25 IST at bid − 0.5, net of ₹55/lot charges. LIVE: a cross only stages the order and you confirm it here.</p>
+
+      <div class="perf" id="perf">
+        <div><span>Total trades</span><strong id="perf-total">0</strong></div>
+        <div><span>Win rate</span><strong id="perf-winrate">—</strong></div>
+        <div><span>Today's net P&amp;L</span><strong id="perf-today">₹0.00</strong></div>
+        <div><span>All-time net P&amp;L</span><strong id="perf-alltime">₹0.00</strong></div>
+      </div>
+      <p class="sub" id="persist-state"></p>
+
+      <div class="open-trade" id="open-trade" hidden>
+        <div class="open-title">📝 Open paper position</div>
+        <div class="staged-order" id="open-contract"></div>
+        <div class="open-grid">
+          <div><span>Fill (ask)</span><strong id="open-fill">—</strong></div>
+          <div><span>Live bid</span><strong id="open-bid">—</strong></div>
+          <div><span>Stop-loss</span><strong id="open-sl">—</strong></div>
+          <div><span>Target</span><strong id="open-target">—</strong></div>
+        </div>
+        <div><span class="sub">Live net P&amp;L</span> <span class="open-pnl" id="open-pnl">—</span> <span id="open-pnl-pct"></span></div>
+        <div class="sub" id="open-detail"></div>
+        <div class="actions">
+          <button type="button" class="btn-danger" id="btn-close-paper">⏹ Close Paper Trade Now</button>
+        </div>
+      </div>
 
       <div class="staged" id="staged" hidden>
         <div class="staged-title">⚠️ Live order staged, awaiting your confirmation</div>
@@ -283,11 +334,29 @@
           <label for="input-lots">Lots per order</label>
           <input type="number" id="input-lots" min="1" max="5" step="1" />
         </div>
+        <div>
+          <label for="input-sl">Stop-loss %</label>
+          <input type="number" id="input-sl" min="5" max="90" step="1" />
+        </div>
+        <div>
+          <label for="input-target">Target %</label>
+          <input type="number" id="input-target" min="5" max="500" step="1" />
+        </div>
         <button type="button" id="btn-exec-settings">Save Limits</button>
       </div>
       <div class="actions"><span class="sub" id="exec-status"></span></div>
 
-      <h2 style="margin-top:14px;">Order History</h2>
+      <h2 style="margin-top:14px;">Paper Trade History</h2>
+      <div class="table-wrap">
+        <table class="trades">
+          <thead>
+            <tr><th>Date / time</th><th>Contract</th><th>Qty</th><th>Entry ask</th><th>Exit bid</th><th>Exit</th><th>Reason</th><th>Net P&amp;L</th></tr>
+          </thead>
+          <tbody id="paper-trades"><tr><td colspan="8" class="sub" style="text-align:left;">No paper trades yet.</td></tr></tbody>
+        </table>
+      </div>
+
+      <h2 style="margin-top:14px;">Live Order Log</h2>
       <div class="history" id="history"><div>No orders yet today.</div></div>
     </section>
 
@@ -336,6 +405,24 @@
       inputMaxOrders: document.getElementById("input-max-orders"),
       inputLots: document.getElementById("input-lots"),
       btnExecSettings: document.getElementById("btn-exec-settings"),
+      inputSl: document.getElementById("input-sl"),
+      inputTarget: document.getElementById("input-target"),
+      perfTotal: document.getElementById("perf-total"),
+      perfWinrate: document.getElementById("perf-winrate"),
+      perfToday: document.getElementById("perf-today"),
+      perfAlltime: document.getElementById("perf-alltime"),
+      persistState: document.getElementById("persist-state"),
+      openTrade: document.getElementById("open-trade"),
+      openContract: document.getElementById("open-contract"),
+      openFill: document.getElementById("open-fill"),
+      openBid: document.getElementById("open-bid"),
+      openSl: document.getElementById("open-sl"),
+      openTarget: document.getElementById("open-target"),
+      openPnl: document.getElementById("open-pnl"),
+      openPnlPct: document.getElementById("open-pnl-pct"),
+      openDetail: document.getElementById("open-detail"),
+      btnClosePaper: document.getElementById("btn-close-paper"),
+      paperTrades: document.getElementById("paper-trades"),
       execStatus: document.getElementById("exec-status"),
       history: document.getElementById("history"),
     };
@@ -486,12 +573,97 @@
         els.btnConfirm.dataset.id = o.id;
       }
 
-      const focused = document.activeElement === els.inputMaxOrders || document.activeElement === els.inputLots;
-      if (!execInputsDirty && !focused) {
+      const execInputs = [els.inputMaxOrders, els.inputLots, els.inputSl, els.inputTarget];
+      if (!execInputsDirty && !execInputs.includes(document.activeElement)) {
         els.inputMaxOrders.value = x.maxOrdersPerDay;
         els.inputLots.value = x.defaultLots;
+        els.inputSl.value = x.stopLossPct ?? "";
+        els.inputTarget.value = x.targetPct ?? "";
       }
       els.history.innerHTML = x.history?.length ? x.history.map(historyLine).join("") : "<div>No orders yet today.</div>";
+      renderPaper(x.paper);
+    }
+
+    function rupees(n) {
+      if (!isNum(n)) return "—";
+      const v = Number(n);
+      return `${v > 0 ? "+" : v < 0 ? "−" : ""}₹${fmt(Math.abs(v))}`;
+    }
+
+    function toneOf(n) {
+      return Number(n) > 0 ? "pos" : Number(n) < 0 ? "neg" : "";
+    }
+
+    function paperRow(t) {
+      const when = `${escapeHtml(t.dateIst || "")} ${escapeHtml((t.openedAtIst || "").replace(" IST", ""))}`;
+      if (t.status === "UNFILLED_MISSED") {
+        return `<tr><td>${when}</td><td>${escapeHtml(t.tradingsymbol)}</td><td>${t.quantity}</td>`
+          + `<td>${fmt(t.limitEntryPrice)} lim</td><td>—</td><td>—</td>`
+          + `<td><span class="reason" title="${escapeHtml(t.missReason)}">UNFILLED_MISSED</span></td><td>—</td></tr>`;
+      }
+      if (t.status === "OPEN") {
+        return `<tr><td>${when}</td><td>${escapeHtml(t.tradingsymbol)}</td><td>${t.quantity}</td>`
+          + `<td>${fmt(t.entryFillPrice)}</td><td>${fmt(t.live?.currentBid)}</td><td>—</td>`
+          + `<td><span class="reason">OPEN</span></td><td class="${toneOf(t.live?.netPnl)}">${rupees(t.live?.netPnl)}</td></tr>`;
+      }
+      return `<tr><td>${when}</td><td>${escapeHtml(t.tradingsymbol)}</td><td>${t.quantity}</td>`
+        + `<td>${fmt(t.entryFillPrice)}</td><td>${fmt(t.exitBid)}</td><td>${fmt(t.exitPrice)}</td>`
+        + `<td><span class="reason reason-${escapeHtml(t.exitReason)}">${escapeHtml(t.exitReason)}</span></td>`
+        + `<td class="${toneOf(t.netPnl)}"><strong>${rupees(t.netPnl)}</strong></td></tr>`;
+    }
+
+    function renderPaper(p) {
+      if (!p) return;
+      const st = p.stats || {};
+      els.perfTotal.textContent = `${st.totalTrades ?? 0}${st.missedOrders ? ` (+${st.missedOrders} missed)` : ""}`;
+      els.perfWinrate.textContent = isNum(st.winRatePct) ? `${fmt(st.winRatePct, 1)}% (${st.wins}/${st.totalTrades})` : "—";
+      els.perfToday.textContent = rupees(st.todayNetPnl ?? 0);
+      els.perfToday.className = toneOf(st.todayNetPnl);
+      els.perfAlltime.textContent = rupees(st.allTimeNetPnl ?? 0);
+      els.perfAlltime.className = toneOf(st.allTimeNetPnl);
+
+      const ps = p.persistence || {};
+      const where = [ps.dataVolume ? "/data volume" : "local disk", ps.githubSync ? `GitHub branch ${ps.githubBranch}` : null].filter(Boolean).join(" + ");
+      els.persistState.textContent = `Paper trades saved to ${where}${ps.githubSync ? "" : " (set GITHUB_TOKEN to survive Railway redeploys)"}`
+        + `${ps.lastSyncError ? ` · sync error: ${ps.lastSyncError}` : ""}${p.lastMonitorError ? ` · monitor: ${p.lastMonitorError}` : ""}`;
+
+      const t = p.openTrade;
+      els.openTrade.hidden = !t;
+      if (t) {
+        const lv = t.live || {};
+        els.openContract.textContent = `BUY ${t.quantity} × ${t.tradingsymbol} (${t.lots} lot${t.lots > 1 ? "s" : ""})`;
+        els.openFill.textContent = `₹${fmt(t.entryFillPrice)}`;
+        els.openBid.textContent = `₹${fmt(lv.currentBid)}`;
+        els.openSl.textContent = `₹${fmt(t.stopLoss)} (−${t.stopLossPct}%)`;
+        els.openTarget.textContent = `₹${fmt(t.target)} (+${t.targetPct}%)`;
+        els.openPnl.textContent = rupees(lv.netPnl);
+        els.openPnl.className = `open-pnl ${toneOf(lv.netPnl)}`;
+        els.openPnlPct.textContent = isNum(lv.pnlPct) ? `(${lv.pnlPct > 0 ? "+" : ""}${fmt(lv.pnlPct)}%)` : "";
+        els.openPnlPct.className = toneOf(lv.pnlPct);
+        els.openDetail.textContent = `Opened ${t.openedAtIst} · gross ${rupees(lv.grossPnl)} · charges ₹${fmt(t.estimatedCharges, 0)} · bid updated ${lv.updatedIst || "—"} · auto-exit 15:25 IST`;
+      }
+      els.paperTrades.innerHTML = p.trades?.length
+        ? p.trades.map(paperRow).join("")
+        : `<tr><td colspan="8" class="sub" style="text-align:left;">No paper trades yet.</td></tr>`;
+      syncOrderPolling(Boolean(t));
+    }
+
+    let orderPollTimer = null;
+    function syncOrderPolling(open) {
+      if (open && !orderPollTimer) {
+        orderPollTimer = setInterval(async () => {
+          try {
+            const res = await fetch("./orders/status", { cache: "no-store" });
+            if (res.ok && latestStatus) {
+              latestStatus = { ...latestStatus, executor: await res.json() };
+              renderExecutor(latestStatus);
+            }
+          } catch { /* SSE or the next poll will catch up */ }
+        }, 3000);
+      } else if (!open && orderPollTimer) {
+        clearInterval(orderPollTimer);
+        orderPollTimer = null;
+      }
     }
 
     function render(s) {
@@ -597,6 +769,13 @@
 
     els.inputMaxOrders.addEventListener("input", () => { execInputsDirty = true; });
     els.inputLots.addEventListener("input", () => { execInputsDirty = true; });
+    els.inputSl.addEventListener("input", () => { execInputsDirty = true; });
+    els.inputTarget.addEventListener("input", () => { execInputsDirty = true; });
+
+    els.btnClosePaper.addEventListener("click", () => {
+      if (!window.confirm("Close the open paper trade now at the current bid − 0.5?")) return;
+      postAction("./orders/close-paper", {}, els.btnClosePaper, "Paper trade closed", els.execStatus);
+    });
 
     els.btnMode.addEventListener("click", () => {
       const goLive = latestStatus?.executor?.mode !== "LIVE";
@@ -617,6 +796,8 @@
     els.btnExecSettings.addEventListener("click", () => postAction("./orders/settings", {
       maxOrdersPerDay: Number(els.inputMaxOrders.value),
       defaultLots: Number(els.inputLots.value),
+      stopLossPct: Number(els.inputSl.value),
+      targetPct: Number(els.inputTarget.value),
     }, els.btnExecSettings, "Limits saved", els.execStatus));
 
     setInterval(() => { if (latestStatus) renderExecutor(latestStatus); }, 1000);

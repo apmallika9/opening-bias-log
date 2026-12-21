@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { getKiteAuthHeaders, getKiteSession, istDateString } from "./kite-auth.js";
 import { fetchQuotes, loadNfoInstruments, nearestExpiry } from "./kite-data.js";
+import { ROOT, getRepoFile, putRepoFile } from "./feed-store.js";
 import { PAGE_URL, esc, fmtNum, sendTelegramMessages } from "./format.js";
 
 const STATE_PATH = path.join(os.tmpdir(), "order-exec-state.json");
@@ -19,7 +20,18 @@ const MAX_CONFIRM_DRIFT_PCT = 5;
 const MIN_ORDER_GAP_MS = 1000;
 const ORDER_WINDOW_START_MINS = 9 * 60 + 15;
 const ORDER_WINDOW_END_MINS = 15 * 60 + 15;
+const SESSION_END_MINS = 15 * 60 + 30;
+const EOD_EXIT_MINS = 15 * 60 + 25;
 const ORDER_TAG = "oblwatch";
+
+const PAPER_FILE = "paper-trades.json";
+const DATA_DIR = "/data";
+const PAPER_BRANCH = (process.env.PAPER_TRADES_BRANCH || "paper-trades").trim();
+const ENTRY_ASK_BUFFER = 1.5;
+const EXIT_SLIPPAGE = 0.5;
+const CHARGES_PER_LOT = 55;
+const MONITOR_INTERVAL_MS = 3000;
+const PAPER_TRADES_IN_STATUS = 30;
 
 const listeners = new Set();
 let queue = Promise.resolve();
@@ -30,9 +42,10 @@ function defaultState() {
     mode: "PAPER",
     dateIst: istDateString(),
     ordersPlacedToday: 0,
-    paperOrdersToday: 0,
     maxOrdersPerDay: 2,
     defaultLots: 1,
+    stopLossPct: 25,
+    targetPct: 50,
     lastOrderAtMs: 0,
     stagedOrder: null,
     history: [],
@@ -54,6 +67,12 @@ let state = loadState();
 rollDay();
 saveState();
 
+let paper = { trades: [] };
+const paperMeta = { source: "empty", lastSyncAt: null, lastSyncError: null, lastMonitorError: null };
+let monitorTimer = null;
+let monitorBusy = false;
+let syncQueue = Promise.resolve();
+
 function saveState() {
   try {
     fs.writeFileSync(STATE_PATH, JSON.stringify(state, null, 2));
@@ -62,11 +81,15 @@ function saveState() {
   }
 }
 
-function notify() {
-  saveState();
+function emit() {
   for (const fn of listeners) {
     try { fn(); } catch { /* listener errors must not break execution */ }
   }
+}
+
+function notify() {
+  saveState();
+  emit();
 }
 
 function rollDay() {
@@ -74,7 +97,6 @@ function rollDay() {
   if (state.dateIst === today) return;
   state.dateIst = today;
   state.ordersPlacedToday = 0;
-  state.paperOrdersToday = 0;
   state.stagedOrder = null;
 }
 
@@ -93,13 +115,17 @@ function istMinutes(date = new Date()) {
     hour12: false,
   }).formatToParts(date);
   const get = (type) => parts.find((p) => p.type === type)?.value || "";
-  return { weekday: get("weekday"), minutes: (Number(get("hour")) % 24) * 60 + Number(get("minute")) };
+  const weekday = get("weekday");
+  return {
+    weekday,
+    weekend: weekday === "Sat" || weekday === "Sun",
+    minutes: (Number(get("hour")) % 24) * 60 + Number(get("minute")),
+  };
 }
 
 function inOrderWindow() {
-  const { weekday, minutes } = istMinutes();
-  if (weekday === "Sat" || weekday === "Sun") return false;
-  return minutes >= ORDER_WINDOW_START_MINS && minutes <= ORDER_WINDOW_END_MINS;
+  const { weekend, minutes } = istMinutes();
+  return !weekend && minutes >= ORDER_WINDOW_START_MINS && minutes <= ORDER_WINDOW_END_MINS;
 }
 
 function istTime() {
@@ -112,9 +138,23 @@ function istTime() {
   }).format(new Date()) + " IST";
 }
 
+function round2(n) {
+  return +Number(n).toFixed(2);
+}
+
 function roundUpToTick(price, tick) {
   const t = tick > 0 ? tick : 0.05;
   return Number((Math.ceil(price / t) * t).toFixed(2));
+}
+
+function roundToTick(price, tick) {
+  const t = tick > 0 ? tick : 0.05;
+  return Number((Math.round(price / t) * t).toFixed(2));
+}
+
+function signedRupees(n) {
+  const v = Number(n) || 0;
+  return `${v >= 0 ? "+" : "−"}₹${fmtNum(Math.abs(v))}`;
 }
 
 function watchUrl() {
@@ -135,6 +175,107 @@ async function telegram(lines) {
   } catch (err) {
     console.warn(`Order Telegram failed: ${err.message}`);
   }
+}
+
+/* ---------- Paper trade persistence ---------- */
+
+function paperPaths() {
+  const paths = [path.join(ROOT, PAPER_FILE)];
+  if (fs.existsSync(DATA_DIR)) paths.unshift(path.join(DATA_DIR, PAPER_FILE));
+  return paths;
+}
+
+function serializePaper() {
+  return `${JSON.stringify({ updatedAt: new Date().toISOString(), trades: paper.trades }, null, 2)}\n`;
+}
+
+function readLocalPaper() {
+  for (const p of paperPaths()) {
+    try {
+      if (!fs.existsSync(p)) continue;
+      const parsed = JSON.parse(fs.readFileSync(p, "utf8"));
+      if (Array.isArray(parsed?.trades)) return parsed;
+    } catch (err) {
+      console.warn(`Paper trades read failed (${p}): ${err.message}`);
+    }
+  }
+  return null;
+}
+
+function writeLocalPaper(json) {
+  for (const p of paperPaths()) {
+    try {
+      fs.writeFileSync(p, json);
+    } catch (err) {
+      console.warn(`Paper trades write failed (${p}): ${err.message}`);
+    }
+  }
+}
+
+function persistPaper(message) {
+  const json = serializePaper();
+  writeLocalPaper(json);
+  if (!process.env.GITHUB_TOKEN) return;
+  // Synced to a non-deploy branch so trade logs never trigger a Railway redeploy mid-session.
+  syncQueue = syncQueue
+    .catch(() => {})
+    .then(() => putRepoFile(PAPER_FILE, json, message, PAPER_BRANCH))
+    .then(() => {
+      paperMeta.lastSyncAt = new Date().toISOString();
+      paperMeta.lastSyncError = null;
+    })
+    .catch((err) => {
+      paperMeta.lastSyncError = err.message;
+      console.warn(`Paper trades GitHub sync failed: ${err.message}`);
+    })
+    .finally(emit);
+}
+
+async function loadPaperTrades() {
+  const local = readLocalPaper();
+  if (local?.trades?.length) {
+    paper = { trades: local.trades };
+    paperMeta.source = "local";
+    return;
+  }
+  if (!process.env.GITHUB_TOKEN) return;
+  try {
+    const remote = await getRepoFile(PAPER_FILE, PAPER_BRANCH);
+    const parsed = remote ? JSON.parse(remote.content) : null;
+    if (Array.isArray(parsed?.trades)) {
+      paper = { trades: parsed.trades };
+      paperMeta.source = "github";
+      writeLocalPaper(serializePaper());
+    }
+  } catch (err) {
+    paperMeta.lastSyncError = `Restore from GitHub failed: ${err.message}`;
+    console.warn(paperMeta.lastSyncError);
+  }
+}
+
+function openPaperTrade() {
+  return paper.trades.find((t) => t.status === "OPEN") || null;
+}
+
+function paperFillsToday() {
+  const today = istDateString();
+  return paper.trades.filter((t) => t.dateIst === today && (t.status === "OPEN" || t.status === "CLOSED")).length;
+}
+
+function paperStats() {
+  const today = istDateString();
+  const closed = paper.trades.filter((t) => t.status === "CLOSED");
+  const wins = closed.filter((t) => Number(t.netPnl) > 0).length;
+  const sum = (list) => round2(list.reduce((acc, t) => acc + (Number(t.netPnl) || 0), 0));
+  return {
+    totalTrades: closed.length,
+    wins,
+    losses: closed.length - wins,
+    winRatePct: closed.length ? round2((wins / closed.length) * 100) : null,
+    todayNetPnl: sum(closed.filter((t) => t.dateIst === today)),
+    allTimeNetPnl: sum(closed),
+    missedOrders: paper.trades.filter((t) => t.status === "UNFILLED_MISSED").length,
+  };
 }
 
 /* ---------- Outbound order transport (optional static-IP proxy) ---------- */
@@ -190,7 +331,21 @@ async function placeKiteOrder(session, order) {
   return json.data.order_id;
 }
 
-/* ---------- Contract selection ---------- */
+/* ---------- Contract selection & quotes ---------- */
+
+function topOfBook(quote) {
+  return {
+    bestAsk: Number(quote?.depth?.sell?.[0]?.price) || 0,
+    bestAskQty: Number(quote?.depth?.sell?.[0]?.quantity) || 0,
+    bestBid: Number(quote?.depth?.buy?.[0]?.price) || 0,
+    ltp: Number(quote?.last_price) || 0,
+  };
+}
+
+async function quoteFor(instrumentKey) {
+  const session = await getKiteSession();
+  return (await fetchQuotes(session, [instrumentKey]))[instrumentKey] || null;
+}
 
 async function buildOrder(side, level, spot) {
   const session = await getKiteSession();
@@ -207,7 +362,8 @@ async function buildOrder(side, level, spot) {
   ));
   if (!contract) throw new Error(`No ${UNDERLYING} ${strike} ${optionType} contract for ${expiry}`);
   const key = `NFO:${contract.tradingsymbol}`;
-  const ltp = Number((await fetchQuotes(session, [key]))[key]?.last_price);
+  const quote = (await fetchQuotes(session, [key]))[key];
+  const ltp = Number(quote?.last_price);
   if (!(ltp > 0)) throw new Error(`No LTP for ${contract.tradingsymbol}`);
   const lotSize = Number(contract.lot_size) || 0;
   if (!lotSize) throw new Error(`No lot size for ${contract.tradingsymbol}`);
@@ -227,9 +383,182 @@ async function buildOrder(side, level, spot) {
     quantity: lots * lotSize,
     ltp,
     limitPrice: roundUpToTick(ltp * (1 + LIMIT_BUFFER_PCT / 100), tickSize),
+    book: topOfBook(quote),
     createdAtMs: Date.now(),
     createdIst: istTime(),
   };
+}
+
+/* ---------- Paper fills, live P&L and exits ---------- */
+
+function livePnl(trade, currentBid) {
+  const grossPnl = round2((currentBid - trade.entryFillPrice) * trade.quantity);
+  return {
+    currentBid,
+    grossPnl,
+    netPnl: round2(grossPnl - trade.estimatedCharges),
+    pnlPct: round2(((currentBid - trade.entryFillPrice) / trade.entryFillPrice) * 100),
+    updatedIst: istTime(),
+  };
+}
+
+// Limit comes from the ask at signal time; the fill is checked against a fresh ask
+// one quote later (~1 s), so a premium that runs away is recorded as missed.
+async function simulatePaperEntry(order, why) {
+  const { book } = order;
+  const base = {
+    id: order.id,
+    mode: "PAPER",
+    dateIst: istDateString(),
+    trigger: order.trigger,
+    tradingsymbol: order.tradingsymbol,
+    instrumentKey: order.instrumentKey,
+    optionType: order.optionType,
+    strike: order.strike,
+    expiry: order.expiry,
+    lots: order.lots,
+    lotSize: order.lotSize,
+    tickSize: order.tickSize,
+    quantity: order.quantity,
+    signalAsk: book.bestAsk,
+    signalAskQty: book.bestAskQty,
+    signalBid: book.bestBid,
+    signalLtp: book.ltp,
+    limitEntryPrice: book.bestAsk > 0 ? round2(book.bestAsk + ENTRY_ASK_BUFFER) : null,
+    estimatedCharges: CHARGES_PER_LOT * order.lots,
+    openedAtIst: istTime(),
+    openedAt: new Date().toISOString(),
+  };
+
+  let fillAsk = 0;
+  let missReason = null;
+  if (!(book.bestAsk > 0)) {
+    missReason = "No ask in the order book at signal time";
+  } else {
+    try {
+      fillAsk = topOfBook(await quoteFor(order.instrumentKey)).bestAsk;
+    } catch (err) {
+      missReason = `Fill check quote failed: ${err.message}`;
+    }
+    if (!missReason && !(fillAsk > 0)) missReason = "Ask disappeared before the fill";
+    else if (!missReason && fillAsk > base.limitEntryPrice) {
+      missReason = `Ask ${fmtNum(fillAsk)} ran above limit ${fmtNum(base.limitEntryPrice)}`;
+    }
+  }
+
+  if (missReason) {
+    paper.trades.unshift({ ...base, status: "UNFILLED_MISSED", fillCheckAsk: fillAsk || null, missReason });
+    persistPaper(`paper: missed ${order.tradingsymbol}`);
+    emit();
+    await telegram([
+      "<b>📝 PAPER ORDER MISSED</b>",
+      why,
+      `${orderLine(order)} · limit ${fmtNum(base.limitEntryPrice)}`,
+      esc(missReason),
+    ]);
+    return;
+  }
+
+  const entryFillPrice = round2(fillAsk);
+  const trade = {
+    ...base,
+    status: "OPEN",
+    entryFillPrice,
+    stopLossPct: state.stopLossPct,
+    targetPct: state.targetPct,
+    stopLoss: Math.max(0.05, roundToTick(entryFillPrice * (1 - state.stopLossPct / 100), order.tickSize)),
+    target: roundToTick(entryFillPrice * (1 + state.targetPct / 100), order.tickSize),
+  };
+  trade.live = livePnl(trade, book.bestBid || entryFillPrice);
+  paper.trades.unshift(trade);
+  persistPaper(`paper: open ${trade.tradingsymbol}`);
+  ensureMonitor();
+  emit();
+  await telegram([
+    "<b>📝 PAPER TRADE OPEN</b>",
+    why,
+    `${orderLine(order)} filled at ask ${fmtNum(entryFillPrice)} (limit ${fmtNum(trade.limitEntryPrice)})`,
+    `SL ${fmtNum(trade.stopLoss)} · Target ${fmtNum(trade.target)} · est. charges ₹${fmtNum(trade.estimatedCharges, 0)}`,
+    `Paper fills today: ${paperFillsToday()}/${state.maxOrdersPerDay}`,
+  ]);
+}
+
+async function closePaperTrade(id, reason, bid) {
+  const trade = paper.trades.find((t) => t.id === id);
+  if (!trade || trade.status !== "OPEN") return null;
+  const exitBid = bid > 0 ? bid : (trade.live?.currentBid || trade.entryFillPrice);
+  const exitPrice = round2(Math.max(0.05, exitBid - EXIT_SLIPPAGE));
+  const grossPnl = round2((exitPrice - trade.entryFillPrice) * trade.quantity);
+  Object.assign(trade, {
+    status: "CLOSED",
+    exitReason: reason,
+    exitBid: round2(exitBid),
+    exitPrice,
+    grossPnl,
+    netPnl: round2(grossPnl - trade.estimatedCharges),
+    pnlPct: round2(((exitPrice - trade.entryFillPrice) / trade.entryFillPrice) * 100),
+    closedAtIst: istTime(),
+    closedAt: new Date().toISOString(),
+    live: null,
+  });
+  persistPaper(`paper: ${reason} ${trade.tradingsymbol}`);
+  emit();
+  const stats = paperStats();
+  await telegram([
+    `<b>🏁 PAPER EXIT [${reason}]</b>: ${esc(trade.tradingsymbol)} ${fmtNum(trade.entryFillPrice)} → ${fmtNum(exitPrice)} | Net P&amp;L: <b>${signedRupees(trade.netPnl)}</b>`,
+    `Gross ${signedRupees(grossPnl)} · charges ₹${fmtNum(trade.estimatedCharges, 0)} · ${trade.pnlPct >= 0 ? "+" : ""}${fmtNum(trade.pnlPct)}%`,
+    `Today ${signedRupees(stats.todayNetPnl)} · All-time ${signedRupees(stats.allTimeNetPnl)} · Win rate ${stats.winRatePct ?? 0}% (${stats.wins}/${stats.totalTrades})`,
+  ]);
+  return trade;
+}
+
+async function currentBidFor(trade) {
+  const { bestBid, ltp } = topOfBook(await quoteFor(trade.instrumentKey));
+  return bestBid || ltp;
+}
+
+async function monitorTick() {
+  if (monitorBusy) return;
+  const trade = openPaperTrade();
+  if (!trade) {
+    stopMonitor();
+    return;
+  }
+  monitorBusy = true;
+  try {
+    const { weekend, minutes } = istMinutes();
+    const stale = trade.dateIst !== istDateString();
+    const inSession = !weekend && minutes >= ORDER_WINDOW_START_MINS && minutes <= SESSION_END_MINS;
+    if (stale || (!weekend && minutes >= EOD_EXIT_MINS)) {
+      const bid = inSession && !stale ? await currentBidFor(trade).catch(() => 0) : 0;
+      await serial(() => closePaperTrade(trade.id, "EOD_TIME_EXIT", bid));
+      return;
+    }
+    if (!inSession) return;
+    const bid = await currentBidFor(trade);
+    if (!(bid > 0)) return;
+    trade.live = livePnl(trade, bid);
+    paperMeta.lastMonitorError = null;
+    if (bid >= trade.target) await serial(() => closePaperTrade(trade.id, "TARGET_HIT", bid));
+    else if (bid <= trade.stopLoss) await serial(() => closePaperTrade(trade.id, "SL_HIT", bid));
+    else emit();
+  } catch (err) {
+    paperMeta.lastMonitorError = err.message;
+    emit();
+  } finally {
+    monitorBusy = false;
+  }
+}
+
+function ensureMonitor() {
+  if (monitorTimer || !openPaperTrade()) return;
+  monitorTimer = setInterval(monitorTick, MONITOR_INTERVAL_MS);
+  monitorTick();
+}
+
+function stopMonitor() {
+  clearInterval(monitorTimer);
+  monitorTimer = null;
 }
 
 /* ---------- Public API ---------- */
@@ -237,6 +566,20 @@ async function buildOrder(side, level, spot) {
 export function subscribeExecutor(fn) {
   listeners.add(fn);
   return () => listeners.delete(fn);
+}
+
+let started = null;
+export function startExecutor() {
+  if (!started) {
+    started = loadPaperTrades()
+      .catch((err) => console.warn(`Paper trades load failed: ${err.message}`))
+      .finally(() => {
+        ensureMonitor();
+        emit();
+      });
+    queue = started;
+  }
+  return started;
 }
 
 export function getExecutorStatus() {
@@ -248,15 +591,35 @@ export function getExecutorStatus() {
     mode: state.mode,
     dateIst: state.dateIst,
     ordersPlacedToday: state.ordersPlacedToday,
-    paperOrdersToday: state.paperOrdersToday,
+    paperOrdersToday: paperFillsToday(),
     maxOrdersPerDay: state.maxOrdersPerDay,
     defaultLots: state.defaultLots,
+    stopLossPct: state.stopLossPct,
+    targetPct: state.targetPct,
     hardLimits: { maxOrdersPerDay: HARD_MAX_ORDERS_PER_DAY, lots: HARD_MAX_LOTS },
     inOrderWindow: inOrderWindow(),
     orderWindowIst: "09:15–15:15",
     proxyConfigured: Boolean(proxyConfig()),
     stagedOrder: staged,
     history: state.history.slice(0, 20),
+    paper: {
+      openTrade: openPaperTrade(),
+      stats: paperStats(),
+      trades: paper.trades.slice(0, PAPER_TRADES_IN_STATUS),
+      chargesPerLot: CHARGES_PER_LOT,
+      entryAskBuffer: ENTRY_ASK_BUFFER,
+      exitSlippage: EXIT_SLIPPAGE,
+      eodExitIst: "15:25",
+      persistence: {
+        source: paperMeta.source,
+        dataVolume: fs.existsSync(DATA_DIR),
+        githubSync: Boolean(process.env.GITHUB_TOKEN),
+        githubBranch: PAPER_BRANCH,
+        lastSyncAt: paperMeta.lastSyncAt,
+        lastSyncError: paperMeta.lastSyncError,
+      },
+      lastMonitorError: paperMeta.lastMonitorError,
+    },
   };
 }
 
@@ -273,17 +636,20 @@ export function setMode(mode, confirm) {
   return getExecutorStatus();
 }
 
-export function setExecutorSettings({ maxOrdersPerDay, defaultLots }) {
-  const max = maxOrdersPerDay === undefined ? state.maxOrdersPerDay : Number(maxOrdersPerDay);
-  const lots = defaultLots === undefined ? state.defaultLots : Number(defaultLots);
-  if (!Number.isInteger(max) || max < 1 || max > HARD_MAX_ORDERS_PER_DAY) {
-    throw new Error(`Max orders per day must be 1–${HARD_MAX_ORDERS_PER_DAY}`);
-  }
-  if (!Number.isInteger(lots) || lots < 1 || lots > HARD_MAX_LOTS) {
-    throw new Error(`Lots must be 1–${HARD_MAX_LOTS}`);
-  }
-  state.maxOrdersPerDay = max;
-  state.defaultLots = lots;
+function intSetting(value, current, min, max, label) {
+  const n = value === undefined || value === null || value === "" ? current : Number(value);
+  if (!Number.isInteger(n) || n < min || n > max) throw new Error(`${label} must be ${min}–${max}`);
+  return n;
+}
+
+export function setExecutorSettings({ maxOrdersPerDay, defaultLots, stopLossPct, targetPct }) {
+  const next = {
+    maxOrdersPerDay: intSetting(maxOrdersPerDay, state.maxOrdersPerDay, 1, HARD_MAX_ORDERS_PER_DAY, "Max orders per day"),
+    defaultLots: intSetting(defaultLots, state.defaultLots, 1, HARD_MAX_LOTS, "Lots"),
+    stopLossPct: intSetting(stopLossPct, state.stopLossPct, 5, 90, "Stop-loss %"),
+    targetPct: intSetting(targetPct, state.targetPct, 5, 500, "Target %"),
+  };
+  Object.assign(state, next);
   notify();
   return getExecutorStatus();
 }
@@ -297,15 +663,30 @@ export function cancelStagedOrder() {
   return getExecutorStatus();
 }
 
-// Called by ws-watcher on a confirmed level cross. PAPER fills instantly; LIVE only stages.
+export function closePaperTradeNow() {
+  return serial(async () => {
+    const trade = openPaperTrade();
+    if (!trade) throw new Error("No open paper trade");
+    const { weekend, minutes } = istMinutes();
+    const inSession = !weekend && minutes >= ORDER_WINDOW_START_MINS && minutes <= SESSION_END_MINS;
+    const bid = inSession ? await currentBidFor(trade).catch(() => 0) : 0;
+    await closePaperTrade(trade.id, "MANUAL_EXIT", bid);
+    return getExecutorStatus();
+  });
+}
+
+// Called by ws-watcher on a confirmed level cross. PAPER simulates a depth-based fill; LIVE only stages.
 export function onLevelCross({ side, level, spot }) {
   return serial(async () => {
     rollDay();
     if (!inOrderWindow()) return;
     const isLive = state.mode === "LIVE";
-    const used = isLive ? state.ordersPlacedToday : state.paperOrdersToday;
-    if (used >= state.maxOrdersPerDay) return;
-    if (isLive && state.stagedOrder && Date.now() <= state.stagedOrder.expiresAtMs) return;
+    if (isLive) {
+      if (state.ordersPlacedToday >= state.maxOrdersPerDay) return;
+      if (state.stagedOrder && Date.now() <= state.stagedOrder.expiresAtMs) return;
+    } else {
+      if (openPaperTrade() || paperFillsToday() >= state.maxOrdersPerDay) return;
+    }
 
     let order;
     try {
@@ -318,33 +699,19 @@ export function onLevelCross({ side, level, spot }) {
     const why = `NIFTY crossed ${side === "above" ? "above Watch Above" : "below Watch Below"} ${fmtNum(level, 0)} (spot ${fmtNum(spot)})`;
 
     if (!isLive) {
-      state.paperOrdersToday += 1;
-      pushHistory({
-        ...order,
-        mode: "PAPER",
-        status: "PAPER_FILLED",
-        fillPrice: order.ltp,
-        timeIst: istTime(),
-        at: new Date().toISOString(),
-      });
-      notify();
-      await telegram([
-        "<b>📝 PAPER TRADE FILLED</b>",
-        why,
-        `${orderLine(order)} @ ${fmtNum(order.ltp)}`,
-        `Paper orders today: ${state.paperOrdersToday}/${state.maxOrdersPerDay}`,
-      ]);
+      await simulatePaperEntry(order, why);
       return;
     }
 
-    state.stagedOrder = { ...order, mode: "LIVE", status: "STAGED_AWAITING_CONFIRM", expiresAtMs: Date.now() + STAGE_TTL_MS };
+    const { book, ...liveOrder } = order;
+    state.stagedOrder = { ...liveOrder, mode: "LIVE", status: "STAGED_AWAITING_CONFIRM", expiresAtMs: Date.now() + STAGE_TTL_MS };
     notify();
     await telegram([
       "<b>⚠️ LIVE ORDER STAGED — AWAITING YOUR CONFIRM</b>",
       why,
       `${orderLine(order)} · LIMIT ${fmtNum(order.limitPrice)} (LTP ${fmtNum(order.ltp)})`,
       `Expires in ${STAGE_TTL_MS / 60000} min. Nothing is sent to Kite until you confirm.`,
-      `🔗 <a href="${esc(watchUrl())}">Review & Confirm</a>`,
+      `🔗 <a href="${esc(watchUrl())}">Review &amp; Confirm</a>`,
     ]);
   });
 }

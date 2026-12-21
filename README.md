@@ -91,7 +91,8 @@ Saving levels (`POST /ws-watcher/levels`), resetting them (`POST /ws-watcher/lev
 
 A confirmed NIFTY level cross (not a "near" alert) creates a trade idea: BUY the ATM weekly NIFTY option, CE on a cross above Watch Above, PE on a cross below Watch Below. The order is LIMIT at option LTP + 1% (rounded up to the tick), product MIS. Ideas are only taken between 09:15 and 15:15 IST, and only up to the daily limit.
 
-- **PAPER** (the default, and what the server always boots into): the trade fills instantly at LTP in a simulated log, and Telegram gets a "📝 PAPER TRADE FILLED" message.
+- **PAPER** (the default, and what the server always boots into): the limit is the best ask + 1.5 at signal time. One quote later the fresh ask is checked against that limit: the trade fills at the ask (`OPEN`), or is logged as `UNFILLED_MISSED` if the ask ran above the limit or the book was empty. While a trade is open, a 3-second monitor reads the best bid and tracks live P&L net of ₹55 per lot in charges. It exits at bid − 0.5 on `TARGET_HIT` (default +50%), `SL_HIT` (default −25%), `EOD_TIME_EXIT` (15:25 IST), or `MANUAL_EXIT` (the **⏹ Close Paper Trade Now** button, `POST /orders/close-paper`). Only one paper trade is open at a time.
+- **Paper persistence:** trades are written to `paper-trades.json` in the repo root, and also to `/data/paper-trades.json` when a Railway volume is mounted at `/data`. With `GITHUB_TOKEN` set, every open and close also syncs to the `PAPER_TRADES_BRANCH` branch (default `paper-trades`), which is restored on boot when the local disk is empty. That branch is separate from `main`, so trade syncs never trigger a Railway redeploy.
 - **LIVE**: the trade is only staged (`STAGED_AWAITING_CONFIRM`) for 3 minutes, and Telegram gets a "⚠️ LIVE ORDER STAGED" message. Nothing is sent to Kite until you click **✅ Confirm & Place Live Order** on `watch.html`. On confirm, the server re-quotes the option. If the premium moved more than 5%, it re-prices the order and asks you to confirm again; otherwise it places `POST /orders/regular`. Orders are at least 1 second apart, far below Kite's 10 orders per second.
 
 Limits: max orders per day (default 2, hard cap 5) and lots per order (default 1, hard cap 5), counted separately for paper and live. Daily state lives in `os.tmpdir()/order-exec-state.json` and resets each IST day. Exits are manual in Kite.
@@ -100,11 +101,12 @@ Kite only accepts orders from the static IP registered in your Kite Connect app.
 
 Authenticated routes (`x-trigger-secret`):
 - `POST /orders/mode` with `{mode: "LIVE", confirm: "LIVE"}` or `{mode: "PAPER"}`
-- `POST /orders/settings` with `{maxOrdersPerDay, defaultLots}`
+- `POST /orders/settings` with `{maxOrdersPerDay, defaultLots, stopLossPct, targetPct}`
+- `POST /orders/close-paper`
 - `POST /orders/confirm` with `{id}`
 - `POST /orders/cancel`
 
-Executor status is included in `/ws-watcher/status` and the SSE stream.
+Executor status is included in `/ws-watcher/status` and the SSE stream, and is also available on its own at `GET /orders/status`.
 
 ### Pre-open movers (9:11 AM IST)
 

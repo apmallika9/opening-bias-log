@@ -2,7 +2,7 @@ import { KiteTicker } from "kiteconnect";
 import { getKiteSession } from "./kite-auth.js";
 import { fetchQuotes } from "./kite-data.js";
 import { readFeed } from "./feed-store.js";
-import { getExecutorStatus, onLevelCross, subscribeExecutor } from "./order-executor.js";
+import { getExecutorStatus, onLevelCross, startExecutor, subscribeExecutor } from "./order-executor.js";
 import { PAGE_URL, compactOi, esc, fmtNum, round2, sendTelegramMessages, signed, signedPct } from "./format.js";
 
 const NIFTY_KEY = "NSE:NIFTY 50";
@@ -371,6 +371,7 @@ function reconcile() {
 
 export function startWsWatcher() {
   subscribeExecutor(broadcast);
+  startExecutor();
   seedLastTickFromFeed();
   reconcile();
   setInterval(reconcile, SCHEDULER_INTERVAL_MS);

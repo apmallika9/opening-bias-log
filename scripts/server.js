@@ -16,7 +16,9 @@ import {
 } from "./ws-watcher.js";
 import {
   cancelStagedOrder,
+  closePaperTradeNow,
   confirmStagedOrder,
+  getExecutorStatus,
   setExecutorSettings,
   setMode,
 } from "./order-executor.js";
@@ -114,6 +116,7 @@ const WATCHER_ACTIONS = {
   "/orders/settings": (body) => { setExecutorSettings(body); return getWatcherStatus(); },
   "/orders/confirm": async (body) => { await confirmStagedOrder(body.id); return getWatcherStatus(); },
   "/orders/cancel": () => { cancelStagedOrder(); return getWatcherStatus(); },
+  "/orders/close-paper": async () => { await closePaperTradeNow(); return getWatcherStatus(); },
 };
 
 const server = http.createServer(async (req, res) => {
@@ -150,6 +153,11 @@ const server = http.createServer(async (req, res) => {
 
   if (req.method === "GET" && url.pathname === "/ws-watcher/status") {
     send(res, 200, getWatcherStatus());
+    return;
+  }
+
+  if (req.method === "GET" && url.pathname === "/orders/status") {
+    send(res, 200, getExecutorStatus());
     return;
   }
 
