@@ -48,6 +48,8 @@ function defaultState() {
     defaultLots: 1,
     stopLossPct: 25,
     targetPct: 50,
+    // What a level break buys: CE, PE, or OFF (no order, alert only).
+    levelActions: { above: "CE", below: "PE" },
     lastOrderAtMs: 0,
     stagedOrder: null,
     history: [],
@@ -403,9 +405,9 @@ async function buildContractOrder({ side = "BUY", optionType, strike, lots, trig
   };
 }
 
-function buildOrder(side, level, spot) {
+function buildOrder(side, level, spot, optionType) {
   return buildContractOrder({
-    optionType: side === "above" ? "CE" : "PE",
+    optionType,
     strike: Math.round(spot / STRIKE_STEP) * STRIKE_STEP,
     lots: state.defaultLots,
     trigger: { side, level, spot, event: "crossed" },
@@ -704,6 +706,7 @@ export function getExecutorStatus() {
     defaultLots: state.defaultLots,
     stopLossPct: state.stopLossPct,
     targetPct: state.targetPct,
+    levelActions: state.levelActions,
     hardLimits: { maxOrdersPerDay: HARD_MAX_ORDERS_PER_DAY, lots: HARD_MAX_LOTS },
     inOrderWindow: inOrderWindow(),
     orderWindowIst: "09:15–15:15",
@@ -750,12 +753,25 @@ function intSetting(value, current, min, max, label) {
   return n;
 }
 
-export function setExecutorSettings({ maxOrdersPerDay, defaultLots, stopLossPct, targetPct }) {
+const LEVEL_ACTIONS = ["CE", "PE", "OFF"];
+
+function levelActionSetting(value, current, label) {
+  if (value === undefined || value === null || value === "") return current;
+  const v = String(value).toUpperCase();
+  if (!LEVEL_ACTIONS.includes(v)) throw new Error(`${label} must be CE, PE or OFF`);
+  return v;
+}
+
+export function setExecutorSettings({ maxOrdersPerDay, defaultLots, stopLossPct, targetPct, levelActions }) {
   const next = {
     maxOrdersPerDay: intSetting(maxOrdersPerDay, state.maxOrdersPerDay, 1, HARD_MAX_ORDERS_PER_DAY, "Max orders per day"),
     defaultLots: intSetting(defaultLots, state.defaultLots, 1, HARD_MAX_LOTS, "Lots"),
     stopLossPct: intSetting(stopLossPct, state.stopLossPct, 5, 90, "Stop-loss %"),
     targetPct: intSetting(targetPct, state.targetPct, 5, 500, "Target %"),
+    levelActions: {
+      above: levelActionSetting(levelActions?.above, state.levelActions.above, "Break-above action"),
+      below: levelActionSetting(levelActions?.below, state.levelActions.below, "Break-below action"),
+    },
   };
   Object.assign(state, next);
   notify();
@@ -787,6 +803,8 @@ export function closePaperTradeNow() {
 export function onLevelCross({ side, level, spot }) {
   return serial(async () => {
     rollDay();
+    const optionType = state.levelActions?.[side] || (side === "above" ? "CE" : "PE");
+    if (optionType === "OFF") return;
     if (!inOrderWindow()) return;
     const isLive = state.mode === "LIVE";
     if (isLive) {
@@ -798,13 +816,13 @@ export function onLevelCross({ side, level, spot }) {
 
     let order;
     try {
-      order = await buildOrder(side, level, spot);
+      order = await buildOrder(side, level, spot, optionType);
     } catch (err) {
       pushHistory({ type: "ERROR", mode: state.mode, error: err.message, timeIst: istTime(), at: new Date().toISOString() });
       notify();
       return;
     }
-    const why = `NIFTY crossed ${side === "above" ? "above Watch Above" : "below Watch Below"} ${fmtNum(level, 0)} (spot ${fmtNum(spot)})`;
+    const why = `NIFTY crossed ${side === "above" ? "above Watch Above" : "below Watch Below"} ${fmtNum(level, 0)} (spot ${fmtNum(spot)}) → buy ${optionType}`;
 
     if (!isLive) {
       await simulatePaperEntry(order, why);

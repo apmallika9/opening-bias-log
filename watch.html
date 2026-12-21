@@ -380,6 +380,31 @@
         </div>
       </div>
 
+      <div class="manual" id="level-actions">
+        <div class="manual-head">
+          <span>Level trigger · what to buy when NIFTY breaks a level</span>
+          <span class="sub">applies on Save Limits</span>
+        </div>
+        <div class="inputs">
+          <div>
+            <label for="sel-level-above">Breaks above Watch Above →</label>
+            <select id="sel-level-above">
+              <option value="CE">Buy CE</option>
+              <option value="PE">Buy PE</option>
+              <option value="OFF">Off (alert only)</option>
+            </select>
+          </div>
+          <div>
+            <label for="sel-level-below">Breaks below Watch Below →</label>
+            <select id="sel-level-below">
+              <option value="PE">Buy PE</option>
+              <option value="CE">Buy CE</option>
+              <option value="OFF">Off (alert only)</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
       <div class="inputs inputs-sm" style="margin-top:12px;">
         <div>
           <label for="input-max-orders">Max orders / day</label>
@@ -460,6 +485,8 @@
       inputMaxOrders: document.getElementById("input-max-orders"),
       inputLots: document.getElementById("input-lots"),
       btnExecSettings: document.getElementById("btn-exec-settings"),
+      selLevelAbove: document.getElementById("sel-level-above"),
+      selLevelBelow: document.getElementById("sel-level-below"),
       manSpot: document.getElementById("man-spot"),
       manExpiry: document.getElementById("man-expiry"),
       manFetched: document.getElementById("man-fetched"),
@@ -640,12 +667,14 @@
         els.btnConfirm.dataset.id = o.id;
       }
 
-      const execInputs = [els.inputMaxOrders, els.inputLots, els.inputSl, els.inputTarget];
+      const execInputs = [els.inputMaxOrders, els.inputLots, els.inputSl, els.inputTarget, els.selLevelAbove, els.selLevelBelow];
       if (!execInputsDirty && !execInputs.includes(document.activeElement)) {
         els.inputMaxOrders.value = x.maxOrdersPerDay;
         els.inputLots.value = x.defaultLots;
         els.inputSl.value = x.stopLossPct ?? "";
         els.inputTarget.value = x.targetPct ?? "";
+        els.selLevelAbove.value = x.levelActions?.above ?? "CE";
+        els.selLevelBelow.value = x.levelActions?.below ?? "PE";
       }
       els.history.innerHTML = x.history?.length ? x.history.map(historyLine).join("") : "<div>No orders yet today.</div>";
       renderPaper(x.paper);
@@ -971,6 +1000,8 @@
     els.inputLots.addEventListener("input", () => { execInputsDirty = true; });
     els.inputSl.addEventListener("input", () => { execInputsDirty = true; });
     els.inputTarget.addEventListener("input", () => { execInputsDirty = true; });
+    els.selLevelAbove.addEventListener("change", () => { execInputsDirty = true; });
+    els.selLevelBelow.addEventListener("change", () => { execInputsDirty = true; });
 
     els.btnClosePaper.addEventListener("click", () => {
       if (!window.confirm("Close the open paper trade now at the current bid − 0.5?")) return;
@@ -1000,6 +1031,7 @@
       defaultLots: Number(els.inputLots.value),
       stopLossPct: Number(els.inputSl.value),
       targetPct: Number(els.inputTarget.value),
+      levelActions: { above: els.selLevelAbove.value, below: els.selLevelBelow.value },
     }, els.btnExecSettings, "Limits saved", els.execStatus));
 
     setInterval(() => { if (latestStatus) renderExecutor(latestStatus); }, 1000);
