@@ -325,8 +325,8 @@
         <div class="open-title">📝 Open paper position</div>
         <div class="staged-order" id="open-contract"></div>
         <div class="open-grid">
-          <div><span>Fill (ask)</span><strong id="open-fill">—</strong></div>
-          <div><span>Live bid</span><strong id="open-bid">—</strong></div>
+          <div><span id="open-fill-label">Fill (ask)</span><strong id="open-fill">—</strong></div>
+          <div><span id="open-mark-label">Live bid</span><strong id="open-bid">—</strong></div>
           <div><span>Stop-loss</span><strong id="open-sl">—</strong></div>
           <div><span>Target</span><strong id="open-target">—</strong></div>
         </div>
@@ -365,7 +365,7 @@
             <label>Action</label>
             <div class="seg" id="seg-side">
               <button type="button" data-side="BUY" class="on">Buy</button>
-              <button type="button" data-side="SELL" disabled title="Sell (short options) is not enabled yet">Sell</button>
+              <button type="button" data-side="SELL">Sell</button>
             </div>
           </div>
           <div>
@@ -480,7 +480,9 @@
       openTrade: document.getElementById("open-trade"),
       openContract: document.getElementById("open-contract"),
       openFill: document.getElementById("open-fill"),
+      openFillLabel: document.getElementById("open-fill-label"),
       openBid: document.getElementById("open-bid"),
+      openMarkLabel: document.getElementById("open-mark-label"),
       openSl: document.getElementById("open-sl"),
       openTarget: document.getElementById("open-target"),
       openPnl: document.getElementById("open-pnl"),
@@ -597,7 +599,7 @@
     }
 
     function stagedSummary(o) {
-      return `BUY ${o.quantity} × ${o.tradingsymbol} (${o.lots} lot${o.lots > 1 ? "s" : ""}) · LIMIT ₹${fmt(o.limitPrice)}`;
+      return `${o.side === "SELL" ? "SELL" : "BUY"} ${o.quantity} × ${o.tradingsymbol} (${o.lots} lot${o.lots > 1 ? "s" : ""}) · LIMIT ₹${fmt(o.limitPrice)}`;
     }
 
     function historyLine(h) {
@@ -611,7 +613,7 @@
         DISCARDED: "✖ Discarded",
         EXPIRED: "⌛ Expired unconfirmed",
       };
-      return `<div>${t} · BUY ${h.quantity} × ${escapeHtml(h.tradingsymbol)} · ${labels[h.status] || escapeHtml(h.status)}</div>`;
+      return `<div>${t} · ${h.side === "SELL" ? "SELL" : "BUY"} ${h.quantity} × ${escapeHtml(h.tradingsymbol)} · ${labels[h.status] || escapeHtml(h.status)}</div>`;
     }
 
     function renderExecutor(s) {
@@ -661,18 +663,19 @@
 
     function paperRow(t) {
       const when = `${escapeHtml(t.dateIst || "")} ${escapeHtml((t.openedAtIst || "").replace(" IST", ""))}`;
+      const sym = `${t.side === "SELL" ? "SELL " : ""}${escapeHtml(t.tradingsymbol)}`;
       if (t.status === "UNFILLED_MISSED") {
-        return `<tr><td>${when}</td><td>${escapeHtml(t.tradingsymbol)}</td><td>${t.quantity}</td>`
+        return `<tr><td>${when}</td><td>${sym}</td><td>${t.quantity}</td>`
           + `<td>${fmt(t.limitEntryPrice)} lim</td><td>—</td><td>—</td>`
           + `<td><span class="reason" title="${escapeHtml(t.missReason)}">UNFILLED_MISSED</span></td><td>—</td></tr>`;
       }
       if (t.status === "OPEN") {
-        return `<tr><td>${when}</td><td>${escapeHtml(t.tradingsymbol)}</td><td>${t.quantity}</td>`
-          + `<td>${fmt(t.entryFillPrice)}</td><td>${fmt(t.live?.currentBid)}</td><td>—</td>`
+        return `<tr><td>${when}</td><td>${sym}</td><td>${t.quantity}</td>`
+          + `<td>${fmt(t.entryFillPrice)}</td><td>${fmt(t.live?.markPrice ?? t.live?.currentBid)}</td><td>—</td>`
           + `<td><span class="reason">OPEN</span></td><td class="${toneOf(t.live?.netPnl)}">${rupees(t.live?.netPnl)}</td></tr>`;
       }
-      return `<tr><td>${when}</td><td>${escapeHtml(t.tradingsymbol)}</td><td>${t.quantity}</td>`
-        + `<td>${fmt(t.entryFillPrice)}</td><td>${fmt(t.exitBid)}</td><td>${fmt(t.exitPrice)}</td>`
+      return `<tr><td>${when}</td><td>${sym}</td><td>${t.quantity}</td>`
+        + `<td>${fmt(t.entryFillPrice)}</td><td>${fmt(t.exitMark ?? t.exitBid)}</td><td>${fmt(t.exitPrice)}</td>`
         + `<td><span class="reason reason-${escapeHtml(t.exitReason)}">${escapeHtml(t.exitReason)}</span></td>`
         + `<td class="${toneOf(t.netPnl)}"><strong>${rupees(t.netPnl)}</strong></td></tr>`;
     }
@@ -696,16 +699,19 @@
       els.openTrade.hidden = !t;
       if (t) {
         const lv = t.live || {};
-        els.openContract.textContent = `BUY ${t.quantity} × ${t.tradingsymbol} (${t.lots} lot${t.lots > 1 ? "s" : ""})`;
+        const short = t.side === "SELL";
+        els.openContract.textContent = `${short ? "SELL" : "BUY"} ${t.quantity} × ${t.tradingsymbol} (${t.lots} lot${t.lots > 1 ? "s" : ""})`;
+        els.openFillLabel.textContent = short ? "Fill (bid)" : "Fill (ask)";
+        els.openMarkLabel.textContent = short ? "Live ask" : "Live bid";
         els.openFill.textContent = `₹${fmt(t.entryFillPrice)}`;
-        els.openBid.textContent = `₹${fmt(lv.currentBid)}`;
-        els.openSl.textContent = `₹${fmt(t.stopLoss)} (−${t.stopLossPct}%)`;
-        els.openTarget.textContent = `₹${fmt(t.target)} (+${t.targetPct}%)`;
+        els.openBid.textContent = `₹${fmt(lv.markPrice ?? lv.currentBid)}`;
+        els.openSl.textContent = `₹${fmt(t.stopLoss)} (${short ? "+" : "−"}${t.stopLossPct}%)`;
+        els.openTarget.textContent = `₹${fmt(t.target)} (${short ? "−" : "+"}${t.targetPct}%)`;
         els.openPnl.textContent = rupees(lv.netPnl);
         els.openPnl.className = `open-pnl ${toneOf(lv.netPnl)}`;
         els.openPnlPct.textContent = isNum(lv.pnlPct) ? `(${lv.pnlPct > 0 ? "+" : ""}${fmt(lv.pnlPct)}%)` : "";
         els.openPnlPct.className = toneOf(lv.pnlPct);
-        els.openDetail.textContent = `Opened ${t.openedAtIst} · gross ${rupees(lv.grossPnl)} · charges ₹${fmt(t.estimatedCharges, 0)} · bid updated ${lv.updatedIst || "—"} · auto-exit 15:25 IST`;
+        els.openDetail.textContent = `Opened ${t.openedAtIst} · gross ${rupees(lv.grossPnl)} · charges ₹${fmt(t.estimatedCharges, 0)} · ${short ? "ask" : "bid"} updated ${lv.updatedIst || "—"} · auto-exit 15:25 IST`;
       }
       els.paperTrades.innerHTML = p.trades?.length
         ? p.trades.map(paperRow).join("")
@@ -800,11 +806,14 @@
         els.btnManual.disabled = true;
         return;
       }
+      const short = manual.side === "SELL";
       els.manPreview.innerHTML = legs.map((l) => {
         const units = qty * (l.lotSize || 0);
-        const px = l.ask ? `ask ₹${fmt(l.ask)}` : "no ask in book (paper would miss)";
+        const quote = short ? l.bid : l.ask;
+        const px = quote ? `${short ? "bid" : "ask"} ₹${fmt(quote)}` : `no ${short ? "bid" : "ask"} in book (paper would miss)`;
         return `${escapeHtml(manual.side)} ${qty} lot${qty > 1 ? "s" : ""} (${units} qty) · ${escapeHtml(l.tradingsymbol)} · LTP ₹${fmt(l.ltp)} · ${px} · est. charges ₹${CHARGES_PER_LOT_UI * qty}`;
-      }).join("<br>");
+      }).join("<br>")
+        + (short ? "<br><span class=\"neg\">Short option: loss is not capped. LIVE has no automatic stop-loss and needs margin.</span>" : "");
       els.btnManual.disabled = false;
     }
 
@@ -978,7 +987,9 @@
     els.btnConfirm.addEventListener("click", () => {
       const o = latestStatus?.executor?.stagedOrder;
       if (!o) return;
-      if (!window.confirm(`Place this REAL order on Kite?\n\n${stagedSummary(o)}\nProduct MIS · limit is re-priced to LTP + 1% at send time.`)) return;
+      const short = o.side === "SELL";
+      const warn = short ? "\n\nSHORT OPTION: loss is not capped, no automatic stop-loss runs in LIVE, and margin is required." : "";
+      if (!window.confirm(`Place this REAL order on Kite?\n\n${stagedSummary(o)}\nProduct MIS · limit is re-priced to LTP ${short ? "−" : "+"} 1% at send time.${warn}`)) return;
       postAction("./orders/confirm", { id: els.btnConfirm.dataset.id }, els.btnConfirm, "Live order sent to Kite", els.execStatus);
     });
 

@@ -29,6 +29,8 @@ const DATA_DIR = "/data";
 const PAPER_BRANCH = (process.env.PAPER_TRADES_BRANCH || "paper-trades").trim();
 const ENTRY_ASK_BUFFER = 1.5;
 const EXIT_SLIPPAGE = 0.5;
+// A short's target is a fall in premium; capping it keeps the target above zero.
+const TARGET_CAP_PCT = 95;
 const CHARGES_PER_LOT = 55;
 const MONITOR_INTERVAL_MS = 3000;
 const PAPER_TRADES_IN_STATUS = 30;
@@ -152,6 +154,19 @@ function roundToTick(price, tick) {
   return Number((Math.round(price / t) * t).toFixed(2));
 }
 
+function roundDownToTick(price, tick) {
+  const t = tick > 0 ? tick : 0.05;
+  // The small epsilon stops e.g. 0.3 / 0.05 = 5.999… from dropping a whole tick.
+  return Number((Math.max(t, Math.floor(price / t + 1e-9) * t)).toFixed(2));
+}
+
+// BUY limits sit slightly above LTP so they fill; SELL limits sit slightly below.
+function liveLimitPrice(side, ltp, tick) {
+  return side === "SELL"
+    ? roundDownToTick(ltp * (1 - LIMIT_BUFFER_PCT / 100), tick)
+    : roundUpToTick(ltp * (1 + LIMIT_BUFFER_PCT / 100), tick);
+}
+
 function signedRupees(n) {
   const v = Number(n) || 0;
   return `${v >= 0 ? "+" : "−"}₹${fmtNum(Math.abs(v))}`;
@@ -166,7 +181,7 @@ function pushHistory(entry) {
 }
 
 function orderLine(o) {
-  return `BUY ${o.quantity} × <b>${esc(o.tradingsymbol)}</b> (${o.lots} lot${o.lots > 1 ? "s" : ""})`;
+  return `${o.side || "BUY"} ${o.quantity} × <b>${esc(o.tradingsymbol)}</b> (${o.lots} lot${o.lots > 1 ? "s" : ""})`;
 }
 
 async function telegram(lines) {
@@ -311,7 +326,7 @@ async function placeKiteOrder(session, order) {
   const body = new URLSearchParams({
     tradingsymbol: order.tradingsymbol,
     exchange: "NFO",
-    transaction_type: "BUY",
+    transaction_type: order.side === "SELL" ? "SELL" : "BUY",
     order_type: "LIMIT",
     quantity: String(order.quantity),
     product: "MIS",
@@ -347,8 +362,8 @@ async function quoteFor(instrumentKey) {
   return (await fetchQuotes(session, [instrumentKey]))[instrumentKey] || null;
 }
 
-// Builds a BUY order for one NIFTY option contract on the nearest weekly expiry.
-async function buildContractOrder({ optionType, strike, lots, trigger }) {
+// Builds an order for one NIFTY option contract on the nearest weekly expiry.
+async function buildContractOrder({ side = "BUY", optionType, strike, lots, trigger }) {
   const session = await getKiteSession();
   const instruments = await loadNfoInstruments(session);
   const expiry = nearestExpiry(instruments, UNDERLYING, istDateString());
@@ -369,6 +384,7 @@ async function buildContractOrder({ optionType, strike, lots, trigger }) {
   const tickSize = Number(contract.tick_size) || 0.05;
   return {
     id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+    side,
     trigger,
     tradingsymbol: contract.tradingsymbol,
     instrumentKey: key,
@@ -380,7 +396,7 @@ async function buildContractOrder({ optionType, strike, lots, trigger }) {
     tickSize,
     quantity: lots * lotSize,
     ltp,
-    limitPrice: roundUpToTick(ltp * (1 + LIMIT_BUFFER_PCT / 100), tickSize),
+    limitPrice: liveLimitPrice(side, ltp, tickSize),
     book: topOfBook(quote),
     createdAtMs: Date.now(),
     createdIst: istTime(),
@@ -451,13 +467,21 @@ export async function getOptionChain(spot) {
 
 /* ---------- Paper fills, live P&L and exits ---------- */
 
-function livePnl(trade, currentBid) {
-  const grossPnl = round2((currentBid - trade.entryFillPrice) * trade.quantity);
+const isShort = (trade) => trade?.side === "SELL";
+
+// Points gained on the position: price rise for a long, price fall for a short.
+function pointsMove(trade, price) {
+  return isShort(trade) ? trade.entryFillPrice - price : price - trade.entryFillPrice;
+}
+
+// Marks a position at its exit side: bid for longs, ask for shorts.
+function livePnl(trade, markPrice) {
+  const grossPnl = round2(pointsMove(trade, markPrice) * trade.quantity);
   return {
-    currentBid,
+    markPrice,
     grossPnl,
     netPnl: round2(grossPnl - trade.estimatedCharges),
-    pnlPct: round2(((currentBid - trade.entryFillPrice) / trade.entryFillPrice) * 100),
+    pnlPct: round2((pointsMove(trade, markPrice) / trade.entryFillPrice) * 100),
     updatedIst: istTime(),
   };
 }
@@ -480,34 +504,43 @@ async function simulatePaperEntry(order, why) {
     lotSize: order.lotSize,
     tickSize: order.tickSize,
     quantity: order.quantity,
+    side: order.side || "BUY",
     signalAsk: book.bestAsk,
     signalAskQty: book.bestAskQty,
     signalBid: book.bestBid,
     signalLtp: book.ltp,
-    limitEntryPrice: book.bestAsk > 0 ? round2(book.bestAsk + ENTRY_ASK_BUFFER) : null,
+    // BUY pays the ask (limit above it); SELL receives the bid (limit below it).
+    limitEntryPrice: isShort(order)
+      ? (book.bestBid > 0 ? round2(Math.max(0.05, book.bestBid - ENTRY_ASK_BUFFER)) : null)
+      : (book.bestAsk > 0 ? round2(book.bestAsk + ENTRY_ASK_BUFFER) : null),
     estimatedCharges: CHARGES_PER_LOT * order.lots,
     openedAtIst: istTime(),
     openedAt: new Date().toISOString(),
   };
 
-  let fillAsk = 0;
+  const short = isShort(order);
+  const sideLabel = short ? "bid" : "ask";
+  let fillPrice = 0;
   let missReason = null;
-  if (!(book.bestAsk > 0)) {
-    missReason = "No ask in the order book at signal time";
+  if (!((short ? book.bestBid : book.bestAsk) > 0)) {
+    missReason = `No ${sideLabel} in the order book at signal time`;
   } else {
     try {
-      fillAsk = topOfBook(await quoteFor(order.instrumentKey)).bestAsk;
+      const fresh = topOfBook(await quoteFor(order.instrumentKey));
+      fillPrice = short ? fresh.bestBid : fresh.bestAsk;
     } catch (err) {
       missReason = `Fill check quote failed: ${err.message}`;
     }
-    if (!missReason && !(fillAsk > 0)) missReason = "Ask disappeared before the fill";
-    else if (!missReason && fillAsk > base.limitEntryPrice) {
-      missReason = `Ask ${fmtNum(fillAsk)} ran above limit ${fmtNum(base.limitEntryPrice)}`;
+    if (!missReason && !(fillPrice > 0)) missReason = `${sideLabel === "bid" ? "Bid" : "Ask"} disappeared before the fill`;
+    else if (!missReason && !short && fillPrice > base.limitEntryPrice) {
+      missReason = `Ask ${fmtNum(fillPrice)} ran above limit ${fmtNum(base.limitEntryPrice)}`;
+    } else if (!missReason && short && fillPrice < base.limitEntryPrice) {
+      missReason = `Bid ${fmtNum(fillPrice)} fell below limit ${fmtNum(base.limitEntryPrice)}`;
     }
   }
 
   if (missReason) {
-    paper.trades.unshift({ ...base, status: "UNFILLED_MISSED", fillCheckAsk: fillAsk || null, missReason });
+    paper.trades.unshift({ ...base, status: "UNFILLED_MISSED", fillCheckPrice: fillPrice || null, missReason });
     persistPaper(`paper: missed ${order.tradingsymbol}`);
     emit();
     await telegram([
@@ -519,17 +552,25 @@ async function simulatePaperEntry(order, why) {
     return;
   }
 
-  const entryFillPrice = round2(fillAsk);
+  const entryFillPrice = round2(fillPrice);
+  // Stop and target are expressed on the mark price: a long exits when the bid moves
+  // down to the stop or up to the target; a short exits when the ask moves up to the stop or down to the target.
+  const stopLoss = short
+    ? roundToTick(entryFillPrice * (1 + state.stopLossPct / 100), order.tickSize)
+    : Math.max(0.05, roundToTick(entryFillPrice * (1 - state.stopLossPct / 100), order.tickSize));
+  const target = short
+    ? Math.max(0.05, roundToTick(entryFillPrice * (1 - Math.min(state.targetPct, TARGET_CAP_PCT) / 100), order.tickSize))
+    : roundToTick(entryFillPrice * (1 + state.targetPct / 100), order.tickSize);
   const trade = {
     ...base,
     status: "OPEN",
     entryFillPrice,
     stopLossPct: state.stopLossPct,
     targetPct: state.targetPct,
-    stopLoss: Math.max(0.05, roundToTick(entryFillPrice * (1 - state.stopLossPct / 100), order.tickSize)),
-    target: roundToTick(entryFillPrice * (1 + state.targetPct / 100), order.tickSize),
+    stopLoss,
+    target,
   };
-  trade.live = livePnl(trade, book.bestBid || entryFillPrice);
+  trade.live = livePnl(trade, short ? (book.bestAsk || entryFillPrice) : (book.bestBid || entryFillPrice));
   paper.trades.unshift(trade);
   persistPaper(`paper: open ${trade.tradingsymbol}`);
   ensureMonitor();
@@ -537,26 +578,29 @@ async function simulatePaperEntry(order, why) {
   await telegram([
     "<b>📝 PAPER TRADE OPEN</b>",
     why,
-    `${orderLine(order)} filled at ask ${fmtNum(entryFillPrice)} (limit ${fmtNum(trade.limitEntryPrice)})`,
+    `${orderLine(order)} filled at ${sideLabel} ${fmtNum(entryFillPrice)} (limit ${fmtNum(trade.limitEntryPrice)})`,
     `SL ${fmtNum(trade.stopLoss)} · Target ${fmtNum(trade.target)} · est. charges ₹${fmtNum(trade.estimatedCharges, 0)}`,
     `Paper fills today: ${paperFillsToday()}/${state.maxOrdersPerDay}`,
   ]);
 }
 
-async function closePaperTrade(id, reason, bid) {
+// `mark` is the bid for a long and the ask for a short; exits slip against us by EXIT_SLIPPAGE.
+async function closePaperTrade(id, reason, mark) {
   const trade = paper.trades.find((t) => t.id === id);
   if (!trade || trade.status !== "OPEN") return null;
-  const exitBid = bid > 0 ? bid : (trade.live?.currentBid || trade.entryFillPrice);
-  const exitPrice = round2(Math.max(0.05, exitBid - EXIT_SLIPPAGE));
-  const grossPnl = round2((exitPrice - trade.entryFillPrice) * trade.quantity);
+  const marketPrice = mark > 0 ? mark : (trade.live?.markPrice || trade.entryFillPrice);
+  const exitPrice = round2(isShort(trade)
+    ? marketPrice + EXIT_SLIPPAGE
+    : Math.max(0.05, marketPrice - EXIT_SLIPPAGE));
+  const grossPnl = round2(pointsMove(trade, exitPrice) * trade.quantity);
   Object.assign(trade, {
     status: "CLOSED",
     exitReason: reason,
-    exitBid: round2(exitBid),
+    exitMark: round2(marketPrice),
     exitPrice,
     grossPnl,
     netPnl: round2(grossPnl - trade.estimatedCharges),
-    pnlPct: round2(((exitPrice - trade.entryFillPrice) / trade.entryFillPrice) * 100),
+    pnlPct: round2((pointsMove(trade, exitPrice) / trade.entryFillPrice) * 100),
     closedAtIst: istTime(),
     closedAt: new Date().toISOString(),
     live: null,
@@ -572,9 +616,10 @@ async function closePaperTrade(id, reason, bid) {
   return trade;
 }
 
-async function currentBidFor(trade) {
-  const { bestBid, ltp } = topOfBook(await quoteFor(trade.instrumentKey));
-  return bestBid || ltp;
+// Current mark for the trade's exit side: bid for longs, ask for shorts.
+async function currentMarkFor(trade) {
+  const { bestBid, bestAsk, ltp } = topOfBook(await quoteFor(trade.instrumentKey));
+  return isShort(trade) ? (bestAsk || ltp) : (bestBid || ltp);
 }
 
 async function monitorTick() {
@@ -590,17 +635,20 @@ async function monitorTick() {
     const stale = trade.dateIst !== istDateString();
     const inSession = !weekend && minutes >= ORDER_WINDOW_START_MINS && minutes <= SESSION_END_MINS;
     if (stale || (!weekend && minutes >= EOD_EXIT_MINS)) {
-      const bid = inSession && !stale ? await currentBidFor(trade).catch(() => 0) : 0;
-      await serial(() => closePaperTrade(trade.id, "EOD_TIME_EXIT", bid));
+      const mark = inSession && !stale ? await currentMarkFor(trade).catch(() => 0) : 0;
+      await serial(() => closePaperTrade(trade.id, "EOD_TIME_EXIT", mark));
       return;
     }
     if (!inSession) return;
-    const bid = await currentBidFor(trade);
-    if (!(bid > 0)) return;
-    trade.live = livePnl(trade, bid);
+    const mark = await currentMarkFor(trade);
+    if (!(mark > 0)) return;
+    trade.live = livePnl(trade, mark);
     paperMeta.lastMonitorError = null;
-    if (bid >= trade.target) await serial(() => closePaperTrade(trade.id, "TARGET_HIT", bid));
-    else if (bid <= trade.stopLoss) await serial(() => closePaperTrade(trade.id, "SL_HIT", bid));
+    const short = isShort(trade);
+    const hitTarget = short ? mark <= trade.target : mark >= trade.target;
+    const hitStop = short ? mark >= trade.stopLoss : mark <= trade.stopLoss;
+    if (hitTarget) await serial(() => closePaperTrade(trade.id, "TARGET_HIT", mark));
+    else if (hitStop) await serial(() => closePaperTrade(trade.id, "SL_HIT", mark));
     else emit();
   } catch (err) {
     paperMeta.lastMonitorError = err.message;
@@ -729,8 +777,8 @@ export function closePaperTradeNow() {
     if (!trade) throw new Error("No open paper trade");
     const { weekend, minutes } = istMinutes();
     const inSession = !weekend && minutes >= ORDER_WINDOW_START_MINS && minutes <= SESSION_END_MINS;
-    const bid = inSession ? await currentBidFor(trade).catch(() => 0) : 0;
-    await closePaperTrade(trade.id, "MANUAL_EXIT", bid);
+    const mark = inSession ? await currentMarkFor(trade).catch(() => 0) : 0;
+    await closePaperTrade(trade.id, "MANUAL_EXIT", mark);
     return getExecutorStatus();
   });
 }
@@ -782,8 +830,7 @@ export function placeManualOrder({ side, optionType, strike, lots }) {
   return serial(async () => {
     rollDay();
     const action = String(side || "").toUpperCase();
-    if (action === "SELL") throw new Error("SELL orders are not enabled yet");
-    if (action !== "BUY") throw new Error("Choose BUY or SELL");
+    if (action !== "BUY" && action !== "SELL") throw new Error("Choose BUY or SELL");
     const type = String(optionType || "").toUpperCase();
     if (type !== "CE" && type !== "PE") throw new Error("Option type must be CE or PE");
     const k = Number(strike);
@@ -804,6 +851,7 @@ export function placeManualOrder({ side, optionType, strike, lots }) {
     }
 
     const order = await buildContractOrder({
+      side: action,
       optionType: type,
       strike: k,
       lots: qty,
@@ -823,6 +871,9 @@ export function placeManualOrder({ side, optionType, strike, lots }) {
       "<b>⚠️ LIVE ORDER STAGED — AWAITING YOUR CONFIRM</b>",
       why,
       `${orderLine(order)} · LIMIT ${fmtNum(order.limitPrice)} (LTP ${fmtNum(order.ltp)})`,
+      ...(action === "SELL"
+        ? ["Short option: loss is not capped and no automatic stop-loss runs in LIVE. Margin is required."]
+        : []),
       `Expires in ${STAGE_TTL_MS / 60000} min. Nothing is sent to Kite until you confirm.`,
       `🔗 <a href="${esc(watchUrl())}">Review &amp; Confirm</a>`,
     ]);
@@ -855,14 +906,14 @@ export function confirmStagedOrder(id) {
       state.stagedOrder = {
         ...staged,
         ltp,
-        limitPrice: roundUpToTick(ltp * (1 + LIMIT_BUFFER_PCT / 100), staged.tickSize),
+        limitPrice: liveLimitPrice(staged.side, ltp, staged.tickSize),
         expiresAtMs: Date.now() + STAGE_TTL_MS,
       };
       notify();
       throw new Error(`Premium moved ${drift.toFixed(1)}% since staging; review the new limit and confirm again`);
     }
 
-    const order = { ...staged, ltp, limitPrice: roundUpToTick(ltp * (1 + LIMIT_BUFFER_PCT / 100), staged.tickSize) };
+    const order = { ...staged, ltp, limitPrice: liveLimitPrice(staged.side, ltp, staged.tickSize) };
     state.lastOrderAtMs = Date.now();
     state.stagedOrder = null;
     try {
