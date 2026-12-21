@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { getKiteAuthHeaders, getKiteSession, istDateString } from "./kite-auth.js";
-import { fetchQuotes, loadNfoInstruments, nearestExpiry } from "./kite-data.js";
+import { contractsForExpiry, fetchQuotes, loadNfoInstruments, nearestExpiry } from "./kite-data.js";
 import { ROOT, getRepoFile, putRepoFile } from "./feed-store.js";
 import { PAGE_URL, esc, fmtNum, sendTelegramMessages } from "./format.js";
 
@@ -347,13 +347,12 @@ async function quoteFor(instrumentKey) {
   return (await fetchQuotes(session, [instrumentKey]))[instrumentKey] || null;
 }
 
-async function buildOrder(side, level, spot) {
+// Builds a BUY order for one NIFTY option contract on the nearest weekly expiry.
+async function buildContractOrder({ optionType, strike, lots, trigger }) {
   const session = await getKiteSession();
   const instruments = await loadNfoInstruments(session);
   const expiry = nearestExpiry(instruments, UNDERLYING, istDateString());
   if (!expiry) throw new Error("No NIFTY weekly expiry found");
-  const optionType = side === "above" ? "CE" : "PE";
-  const strike = Math.round(spot / STRIKE_STEP) * STRIKE_STEP;
   const contract = instruments.find((row) => (
     row.name === UNDERLYING
     && row.expiry === expiry
@@ -368,10 +367,9 @@ async function buildOrder(side, level, spot) {
   const lotSize = Number(contract.lot_size) || 0;
   if (!lotSize) throw new Error(`No lot size for ${contract.tradingsymbol}`);
   const tickSize = Number(contract.tick_size) || 0.05;
-  const lots = state.defaultLots;
   return {
     id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
-    trigger: { side, level, spot, event: "crossed" },
+    trigger,
     tradingsymbol: contract.tradingsymbol,
     instrumentKey: key,
     optionType,
@@ -387,6 +385,68 @@ async function buildOrder(side, level, spot) {
     createdAtMs: Date.now(),
     createdIst: istTime(),
   };
+}
+
+function buildOrder(side, level, spot) {
+  return buildContractOrder({
+    optionType: side === "above" ? "CE" : "PE",
+    strike: Math.round(spot / STRIKE_STEP) * STRIKE_STEP,
+    lots: state.defaultLots,
+    trigger: { side, level, spot, event: "crossed" },
+  });
+}
+
+/* ---------- Option chain for the manual order picker ---------- */
+
+const CHAIN_CACHE_MS = 8000;
+let chainCache = { at: 0, atm: 0, data: null };
+
+// Five strikes per side: ATM and two steps either side of spot, so the lists stay balanced.
+export async function getOptionChain(spot) {
+  if (!(spot > 0)) throw new Error("No NIFTY spot yet");
+  const atm = Math.round(spot / STRIKE_STEP) * STRIKE_STEP;
+  if (chainCache.data && chainCache.atm === atm && Date.now() - chainCache.at < CHAIN_CACHE_MS) {
+    return { ...chainCache.data, spot: round2(spot) };
+  }
+  const session = await getKiteSession();
+  const instruments = await loadNfoInstruments(session);
+  const expiry = nearestExpiry(instruments, UNDERLYING, istDateString());
+  if (!expiry) throw new Error("No NIFTY weekly expiry found");
+  const rows = contractsForExpiry(instruments, UNDERLYING, expiry);
+  const picked = [];
+  for (const optionType of ["CE", "PE"]) {
+    for (const k of [-2, -1, 0, 1, 2]) {
+      const strike = atm + k * STRIKE_STEP;
+      const row = rows.find((r) => r.instrument_type === optionType && Number(r.strike) === strike);
+      if (row) picked.push({ optionType, strike, row });
+    }
+  }
+  const keys = picked.map((p) => `NFO:${p.row.tradingsymbol}`);
+  const quotes = keys.length ? await fetchQuotes(session, keys) : {};
+  const legs = picked.map(({ optionType, strike, row }) => {
+    const top = topOfBook(quotes[`NFO:${row.tradingsymbol}`]);
+    return {
+      optionType,
+      strike,
+      tradingsymbol: row.tradingsymbol,
+      instrumentKey: `NFO:${row.tradingsymbol}`,
+      lotSize: Number(row.lot_size) || 0,
+      ltp: top.ltp || null,
+      ask: top.bestAsk || null,
+      bid: top.bestBid || null,
+      atm: strike === atm,
+    };
+  });
+  const data = {
+    spot: round2(spot),
+    atm,
+    expiry,
+    ce: legs.filter((l) => l.optionType === "CE").sort((a, b) => a.strike - b.strike),
+    pe: legs.filter((l) => l.optionType === "PE").sort((a, b) => a.strike - b.strike),
+    fetchedAt: istTime(),
+  };
+  chainCache = { at: Date.now(), atm, data };
+  return data;
 }
 
 /* ---------- Paper fills, live P&L and exits ---------- */
@@ -697,6 +757,59 @@ export function onLevelCross({ side, level, spot }) {
       return;
     }
     const why = `NIFTY crossed ${side === "above" ? "above Watch Above" : "below Watch Below"} ${fmtNum(level, 0)} (spot ${fmtNum(spot)})`;
+
+    if (!isLive) {
+      await simulatePaperEntry(order, why);
+      return;
+    }
+
+    const { book, ...liveOrder } = order;
+    state.stagedOrder = { ...liveOrder, mode: "LIVE", status: "STAGED_AWAITING_CONFIRM", expiresAtMs: Date.now() + STAGE_TTL_MS };
+    notify();
+    await telegram([
+      "<b>⚠️ LIVE ORDER STAGED — AWAITING YOUR CONFIRM</b>",
+      why,
+      `${orderLine(order)} · LIMIT ${fmtNum(order.limitPrice)} (LTP ${fmtNum(order.ltp)})`,
+      `Expires in ${STAGE_TTL_MS / 60000} min. Nothing is sent to Kite until you confirm.`,
+      `🔗 <a href="${esc(watchUrl())}">Review &amp; Confirm</a>`,
+    ]);
+  });
+}
+
+// Manual order from the dashboard. PAPER fills right away; LIVE only stages, same as a level cross.
+// Errors are thrown (not swallowed) so the UI can show them.
+export function placeManualOrder({ side, optionType, strike, lots }) {
+  return serial(async () => {
+    rollDay();
+    const action = String(side || "").toUpperCase();
+    if (action === "SELL") throw new Error("SELL orders are not enabled yet");
+    if (action !== "BUY") throw new Error("Choose BUY or SELL");
+    const type = String(optionType || "").toUpperCase();
+    if (type !== "CE" && type !== "PE") throw new Error("Option type must be CE or PE");
+    const k = Number(strike);
+    if (!(k > 0) || k % STRIKE_STEP !== 0) throw new Error(`Strike must be a multiple of ${STRIKE_STEP}`);
+    const qty = Math.round(Number(lots ?? state.defaultLots));
+    if (!(qty >= 1 && qty <= HARD_MAX_LOTS)) throw new Error(`Qty must be 1–${HARD_MAX_LOTS} lots`);
+    if (!inOrderWindow()) throw new Error("Outside the 09:15–15:15 IST order window");
+
+    const isLive = state.mode === "LIVE";
+    if (isLive) {
+      if (state.ordersPlacedToday >= state.maxOrdersPerDay) throw new Error("Daily live order limit reached");
+      if (state.stagedOrder && Date.now() <= state.stagedOrder.expiresAtMs) {
+        throw new Error("A live order is already staged; confirm or discard it first");
+      }
+    } else {
+      if (openPaperTrade()) throw new Error("A paper trade is already open; close it first");
+      if (paperFillsToday() >= state.maxOrdersPerDay) throw new Error("Daily paper order limit reached");
+    }
+
+    const order = await buildContractOrder({
+      optionType: type,
+      strike: k,
+      lots: qty,
+      trigger: { side: "MANUAL", level: null, spot: null, event: "manual" },
+    });
+    const why = `Manual ${action} ${type} ${k} from the dashboard`;
 
     if (!isLive) {
       await simulatePaperEntry(order, why);

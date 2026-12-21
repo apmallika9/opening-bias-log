@@ -20,6 +20,8 @@ import {
   closePaperTradeNow,
   confirmStagedOrder,
   getExecutorStatus,
+  getOptionChain,
+  placeManualOrder,
   setExecutorSettings,
   setMode,
 } from "./order-executor.js";
@@ -119,7 +121,15 @@ const WATCHER_ACTIONS = {
   "/orders/confirm": async (body) => { await confirmStagedOrder(body.id); return getWatcherStatus(); },
   "/orders/cancel": () => { cancelStagedOrder(); return getWatcherStatus(); },
   "/orders/close-paper": async () => { await closePaperTradeNow(); return getWatcherStatus(); },
+  "/orders/manual": async (body) => { await placeManualOrder(body); return getWatcherStatus(); },
 };
+
+// Spot for the option picker: the live tick when present, otherwise the last feed spot.
+function currentNiftySpot() {
+  const live = Number(getWatcherStatus().liveTicks?.nifty?.lastPrice);
+  if (live > 0) return live;
+  return Number(readFeedFromDisk().fnoAlert?.nifty?.spot) || 0;
+}
 
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
@@ -160,6 +170,15 @@ const server = http.createServer(async (req, res) => {
 
   if (req.method === "GET" && url.pathname === "/orders/status") {
     send(res, 200, getExecutorStatus());
+    return;
+  }
+
+  if (req.method === "GET" && url.pathname === "/orders/chain") {
+    try {
+      send(res, 200, await getOptionChain(currentNiftySpot()));
+    } catch (err) {
+      send(res, 503, { ok: false, error: err.message });
+    }
     return;
   }
 

@@ -188,6 +188,28 @@
     .staged-order { font-size: 1.05rem; font-weight: 700; }
     .inputs-sm { grid-template-columns: 1fr 1fr 1fr 1fr auto; align-items: end; }
     @media (max-width: 600px) { .inputs-sm { grid-template-columns: 1fr 1fr; } }
+    .manual { border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; margin-top: 12px; }
+    .manual-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; font-size: 0.9rem; color: var(--muted); margin-bottom: 10px; }
+    .manual-head strong { color: var(--text); }
+    .manual .inputs.inputs-sm { grid-template-columns: 1fr 1fr 1fr 1fr; }
+    @media (max-width: 600px) { .manual .inputs.inputs-sm { grid-template-columns: 1fr 1fr; } }
+    select {
+      width: 100%;
+      background: var(--card-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 9px 12px;
+      font-size: 0.95rem;
+      font-weight: 600;
+    }
+    select:focus { outline: none; border-color: var(--accent); }
+    .seg { display: flex; }
+    .seg button { flex: 1; border-radius: 0; }
+    .seg button:first-child { border-radius: 8px 0 0 8px; }
+    .seg button:last-child { border-radius: 0 8px 8px 0; }
+    .seg button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+    .seg button:disabled { opacity: 0.45; cursor: not-allowed; }
     .open-trade {
       border: 2px solid rgba(59, 130, 246, 0.6);
       background: rgba(59, 130, 246, 0.08);
@@ -325,6 +347,39 @@
         </div>
       </div>
 
+      <div class="manual" id="manual">
+        <div class="manual-head">
+          <span>Manual order · NIFTY <strong id="man-spot">—</strong> · expiry <span id="man-expiry">—</span></span>
+          <span class="sub" id="man-fetched"></span>
+        </div>
+        <div class="inputs inputs-sm">
+          <div>
+            <label for="sel-pe">PE · 5 closest strikes</label>
+            <select id="sel-pe"><option value="">— none —</option></select>
+          </div>
+          <div>
+            <label for="sel-ce">CE · 5 closest strikes</label>
+            <select id="sel-ce"><option value="">— none —</option></select>
+          </div>
+          <div>
+            <label>Action</label>
+            <div class="seg" id="seg-side">
+              <button type="button" data-side="BUY" class="on">Buy</button>
+              <button type="button" data-side="SELL" disabled title="Sell (short options) is not enabled yet">Sell</button>
+            </div>
+          </div>
+          <div>
+            <label for="man-qty">Qty (lots)</label>
+            <input type="number" id="man-qty" min="1" max="5" step="1" value="1" />
+          </div>
+        </div>
+        <p class="sub" id="man-preview">Pick a PE and/or CE strike.</p>
+        <div class="actions">
+          <button type="button" class="btn-primary" id="btn-manual" disabled>Place Paper Order</button>
+          <span class="sub" id="man-status"></span>
+        </div>
+      </div>
+
       <div class="inputs inputs-sm" style="margin-top:12px;">
         <div>
           <label for="input-max-orders">Max orders / day</label>
@@ -405,6 +460,16 @@
       inputMaxOrders: document.getElementById("input-max-orders"),
       inputLots: document.getElementById("input-lots"),
       btnExecSettings: document.getElementById("btn-exec-settings"),
+      manSpot: document.getElementById("man-spot"),
+      manExpiry: document.getElementById("man-expiry"),
+      manFetched: document.getElementById("man-fetched"),
+      selPe: document.getElementById("sel-pe"),
+      selCe: document.getElementById("sel-ce"),
+      segSide: document.getElementById("seg-side"),
+      manQty: document.getElementById("man-qty"),
+      manPreview: document.getElementById("man-preview"),
+      manStatus: document.getElementById("man-status"),
+      btnManual: document.getElementById("btn-manual"),
       inputSl: document.getElementById("input-sl"),
       inputTarget: document.getElementById("input-target"),
       perfTotal: document.getElementById("perf-total"),
@@ -666,12 +731,138 @@
       }
     }
 
+    // ---- Manual order picker: 5 closest PE and 5 closest CE strikes around NIFTY spot ----
+    const CHAIN_REFRESH_MS = 10000;
+    const CHARGES_PER_LOT_UI = 55;
+    const manual = { chain: null, side: "BUY" };
+
+    function manualQty() {
+      const n = Math.round(Number(els.manQty.value));
+      return n >= 1 && n <= 5 ? n : 1;
+    }
+
+    function chainLeg(optionType, strike) {
+      const list = manual.chain ? (optionType === "CE" ? manual.chain.ce : manual.chain.pe) : [];
+      return list.find((l) => l.strike === Number(strike)) || null;
+    }
+
+    function selectedLegs() {
+      return [
+        els.selPe.value ? chainLeg("PE", els.selPe.value) : null,
+        els.selCe.value ? chainLeg("CE", els.selCe.value) : null,
+      ].filter(Boolean);
+    }
+
+    // Options are rebuilt only when the strike set changes, so an open dropdown is not disrupted by refreshes.
+    function fillLegSelect(sel, legs) {
+      const sig = legs.map((l) => `${l.strike}${l.atm ? "*" : ""}`).join(",");
+      if (sel.dataset.sig === sig) return;
+      const prev = sel.value;
+      sel.dataset.sig = sig;
+      sel.innerHTML = "";
+      const none = document.createElement("option");
+      none.value = "";
+      none.textContent = "— none —";
+      sel.appendChild(none);
+      for (const l of legs) {
+        const opt = document.createElement("option");
+        opt.value = String(l.strike);
+        opt.textContent = `${fmt(l.strike, 0)}${l.atm ? " · ATM" : ""}`;
+        sel.appendChild(opt);
+      }
+      sel.value = legs.some((l) => String(l.strike) === prev) ? prev : "";
+    }
+
+    async function loadChain() {
+      try {
+        const res = await fetch("./orders/chain", { cache: "no-store" });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+        manual.chain = data;
+        els.manSpot.textContent = fmt(data.spot);
+        els.manExpiry.textContent = data.expiry;
+        els.manFetched.textContent = `updated ${data.fetchedAt}`;
+        fillLegSelect(els.selPe, data.pe);
+        fillLegSelect(els.selCe, data.ce);
+        renderManualPreview();
+      } catch (err) {
+        els.manFetched.textContent = `Chain unavailable: ${err.message}`;
+      }
+    }
+
+    function renderManualPreview() {
+      const live = latestStatus?.executor?.mode === "LIVE";
+      els.btnManual.textContent = live ? "Stage Live Order" : "Place Paper Order";
+      const legs = selectedLegs();
+      const qty = manualQty();
+      if (!legs.length) {
+        els.manPreview.textContent = "Pick a PE and/or CE strike.";
+        els.btnManual.disabled = true;
+        return;
+      }
+      els.manPreview.innerHTML = legs.map((l) => {
+        const units = qty * (l.lotSize || 0);
+        const px = l.ask ? `ask ₹${fmt(l.ask)}` : "no ask in book (paper would miss)";
+        return `${escapeHtml(manual.side)} ${qty} lot${qty > 1 ? "s" : ""} (${units} qty) · ${escapeHtml(l.tradingsymbol)} · LTP ₹${fmt(l.ltp)} · ${px} · est. charges ₹${CHARGES_PER_LOT_UI * qty}`;
+      }).join("<br>");
+      els.btnManual.disabled = false;
+    }
+
+    async function placeManual() {
+      const legs = selectedLegs();
+      if (!legs.length) return;
+      const secret = getSecret();
+      if (!secret) return;
+      const qty = manualQty();
+      els.btnManual.disabled = true;
+      const errors = [];
+      let sent = 0;
+      for (const l of legs) {
+        els.manStatus.textContent = `Sending ${l.strike} ${l.optionType} (${sent + errors.length + 1}/${legs.length})…`;
+        try {
+          const res = await fetch("./orders/manual", {
+            method: "POST",
+            headers: { "Content-Type": "application/json", "x-trigger-secret": secret },
+            body: JSON.stringify({ side: manual.side, optionType: l.optionType, strike: l.strike, lots: qty }),
+          });
+          if (res.status === 401) {
+            localStorage.removeItem(TRIGGER_SECRET_KEY);
+            errors.push("Invalid TRIGGER_SECRET — cleared");
+            break;
+          }
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok || !data.ok) errors.push(`${l.strike} ${l.optionType}: ${data.error || res.status}`);
+          else { sent += 1; render(data.status); }
+        } catch (err) {
+          errors.push(`${l.strike} ${l.optionType}: ${err.message}`);
+        }
+      }
+      els.manStatus.textContent = errors.length
+        ? errors.join(" · ")
+        : `${sent} order${sent === 1 ? "" : "s"} ${latestStatus?.executor?.mode === "LIVE" ? "staged — confirm below" : "filled in paper"}`;
+      renderManualPreview();
+    }
+
+    els.selPe.addEventListener("change", () => { els.manStatus.textContent = ""; renderManualPreview(); });
+    els.selCe.addEventListener("change", () => { els.manStatus.textContent = ""; renderManualPreview(); });
+    els.manQty.addEventListener("input", renderManualPreview);
+    els.segSide.addEventListener("click", (e) => {
+      const btn = e.target.closest("button[data-side]");
+      if (!btn || btn.disabled) return;
+      manual.side = btn.dataset.side;
+      els.segSide.querySelectorAll("button").forEach((b) => b.classList.toggle("on", b === btn));
+      renderManualPreview();
+    });
+    els.btnManual.addEventListener("click", placeManual);
+    setInterval(loadChain, CHAIN_REFRESH_MS);
+
     function render(s) {
       latestStatus = s;
       renderConnection(s);
       renderTicker(s);
       renderAlerts(s);
       renderExecutor(s);
+      renderManualPreview();
     }
 
     async function poll() {
@@ -803,6 +994,7 @@
     setInterval(() => { if (latestStatus) renderExecutor(latestStatus); }, 1000);
 
     poll();
+    loadChain();
     connectStream();
   </script>
 </body>
