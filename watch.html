@@ -104,6 +104,25 @@
       border-radius: 8px;
       transition: background-color 0.6s ease;
     }
+    .pulse-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 8px; }
+    @media (max-width: 640px) { .pulse-grid { grid-template-columns: 1fr; } }
+    .pulse {
+      background: var(--card-2);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+      font-size: 0.82rem;
+      color: var(--muted);
+    }
+    .pulse strong { color: var(--text); }
+    .pulse-head { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+    .pulse-title { font-weight: 700; color: var(--text); font-size: 0.85rem; }
+    .pulse-spot { font-size: 1.3rem; font-weight: 800; color: var(--text); margin: 2px 0 4px; }
+    .pulse-bias { font-size: 0.72rem; font-weight: 700; padding: 2px 8px; border-radius: 999px; }
+    .pulse-bias-CE { background: rgba(34, 197, 94, 0.18); color: var(--ok); }
+    .pulse-bias-PE { background: rgba(239, 68, 68, 0.2); color: var(--bad); }
+    .pulse-bias-NEUTRAL { background: rgba(245, 158, 11, 0.2); color: var(--warn); }
+    .pulse-plan { margin-top: 4px; color: var(--text); }
     .flash-up { background-color: rgba(34, 197, 94, 0.28); transition: none; }
     .flash-down { background-color: rgba(239, 68, 68, 0.28); transition: none; }
     .change { font-size: 1.1rem; font-weight: 700; }
@@ -277,6 +296,11 @@
           <div class="level-source" id="below-source"></div>
         </div>
       </div>
+    </section>
+
+    <section class="card">
+      <h2>F&amp;O Pulse <span class="sub" id="pulse-time"></span></h2>
+      <div class="pulse-grid" id="pulse-grid"><div class="sub">Loading the latest 5-minute snapshot…</div></div>
     </section>
 
     <section class="card">
@@ -947,6 +971,47 @@
       renderManualPreview();
     }
 
+    const PULSE_REFRESH_MS = 60000;
+    const PULSE_INDICES = [["nifty", "NIFTY 50"], ["banknifty", "BANK NIFTY"], ["sensex", "SENSEX"]];
+
+    function pulseCard(title, d, error) {
+      if (!d) {
+        return `<div class="pulse"><div class="pulse-title">${title}</div><div>${escapeHtml(error || "No snapshot yet")}</div></div>`;
+      }
+      const bias = d.bias || {};
+      const side = ["CE", "PE"].includes(bias.side) ? bias.side : "NEUTRAL";
+      const plan = side === "NEUTRAL"
+        ? escapeHtml(bias.trigger || "—")
+        : `${escapeHtml(bias.suggestedStrike)} · ${escapeHtml(bias.entryTrigger || "")}<br>T ${escapeHtml(bias.targetZone || "—")} · SL ${escapeHtml(bias.stopLoss || "—")}`;
+      const score = bias.score ? ` ${bias.score.bull}↑/${bias.score.bear}↓` : "";
+      return `
+        <div class="pulse">
+          <div class="pulse-head">
+            <span class="pulse-title">${title}</span>
+            <span class="pulse-bias pulse-bias-${side}">${side === "NEUTRAL" ? "NEUTRAL" : side}${score}</span>
+          </div>
+          <div class="pulse-spot">${fmt(d.spot)}</div>
+          <div>Max Pain <strong>${fmt(d.maxPain, 0)}</strong> (${signed(d.maxPainDistance, 0)}) · PCR <strong>${fmt(d.pcr)}</strong> (5m Δ ${signed(d.pcrDelta)})</div>
+          <div>Near R <strong>${fmt(d.nearCallWall?.strike, 0)}</strong> · S <strong>${fmt(d.nearPutWall?.strike, 0)}</strong> · Exp ${escapeHtml(d.expiry || "—")}</div>
+          <div class="pulse-plan">${plan}</div>
+        </div>`;
+    }
+
+    async function loadPulse() {
+      try {
+        const res = await fetch("./market-feed.json", { cache: "no-store" });
+        if (!res.ok) return;
+        const alert = (await res.json())?.fnoAlert;
+        if (!alert?.nifty) return;
+        document.getElementById("pulse-time").textContent = `· ${alert.istTime || ""}`;
+        document.getElementById("pulse-grid").innerHTML = PULSE_INDICES
+          .map(([key, title]) => pulseCard(title, alert[key], key === "sensex" ? alert.sensexError : null))
+          .join("");
+      } catch {
+        /* keep the last render */
+      }
+    }
+
     async function poll() {
       try {
         const res = await fetch("./ws-watcher/status", { cache: "no-store" });
@@ -1120,6 +1185,8 @@
 
     poll();
     loadChain();
+    loadPulse();
+    setInterval(loadPulse, PULSE_REFRESH_MS);
     connectStream();
   </script>
 </body>

@@ -233,6 +233,7 @@
       gap: 14px;
       margin-top: 12px;
     }
+    .fno-grid-3 { grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); }
     @media (max-width: 820px) {
       .fno-grid { grid-template-columns: 1fr; }
     }
@@ -388,7 +389,7 @@
         <span class="sub" id="fno-status">Waiting for market-feed.json</span>
       </div>
       <div id="fno-content">
-        <p class="sub">Live Nifty and Bank Nifty Max Pain, PCR, Call/Put walls, OI unwinding, and India VIX will appear here after the Railway feed syncs.</p>
+        <p class="sub">Live Nifty, Bank Nifty and Sensex Max Pain, PCR, Call/Put walls, OI unwinding, and India VIX will appear here after the Railway feed syncs.</p>
       </div>
       <p class="guardrail-note" id="fno-guardrail">Guardrail: do not chase into an unbroken Call Wall (resistance) or Put Wall (support). Follow the 5-Minute Opening Rule and your trap zones.</p>
       <div class="fno-metric" id="cron-schedule" style="margin-top:8px;"></div>
@@ -485,7 +486,7 @@
             </div>
             <div class="field">
               <label for="instrument">Index / Strike Watch</label>
-              <input type="text" id="instrument" placeholder="e.g., 83500 PE / Nifty / Bank Nifty" />
+              <input type="text" id="instrument" placeholder="e.g., 83500 PE / Nifty / Bank Nifty / Sensex" />
             </div>
           </div>
 
@@ -1260,7 +1261,7 @@
       els.fnoStatus.innerHTML = `${escapeHtml(alert?.phaseLabel || "F&O snapshot")} · ${escapeHtml(alert?.istTime || stamp)}${staleBadge}`;
 
       if (!alert || !alert.nifty) {
-        els.fnoContent.innerHTML = '<p class="sub">Live Nifty and Bank Nifty Max Pain, PCR, Call/Put walls, OI unwinding, and India VIX will appear here after the Railway feed syncs.</p>';
+        els.fnoContent.innerHTML = '<p class="sub">Live Nifty, Bank Nifty and Sensex Max Pain, PCR, Call/Put walls, OI unwinding, and India VIX will appear here after the Railway feed syncs.</p>';
         return;
       }
 
@@ -1281,9 +1282,12 @@
             ${renderHeavyweightBreakdown(alert.heavyweights)}
           </div>` : ""}
         </div>
-        <div class="fno-grid">
+        <div class="fno-grid fno-grid-3">
           ${renderIndexCard("NIFTY", alert.nifty)}
           ${renderIndexCard("BANK NIFTY", alert.banknifty)}
+          ${alert.sensex || !alert.sensexError
+            ? renderIndexCard("SENSEX", alert.sensex)
+            : `<div class="fno-index"><h3>SENSEX</h3><p class="sub">SENSEX skipped: ${escapeHtml(alert.sensexError)}</p></div>`}
         </div>
       `;
 

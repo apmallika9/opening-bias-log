@@ -62,7 +62,7 @@ It fires every 5 minutes, at IST minutes ending in 1 or 6 (`:01`, `:06`, … `:5
 
 ### Intraday Telegram gate
 
-Every intraday run refreshes `market-feed.json` and the history log, but Telegram only fires when there is clear directional activity. A run sends when at least one of NIFTY or BANKNIFTY has a `CE` or `PE` bias **and** either:
+Every intraday run refreshes `market-feed.json` and the history log, but Telegram only fires when there is clear directional activity. A run sends when at least one of NIFTY, BANKNIFTY or SENSEX has a `CE` or `PE` bias **and** either:
 
 - that index's bias differs from its bias at the last alert (for example `NEUTRAL → PE` or `CE → PE`), or
 - at least 15 minutes have passed since the last alert.
@@ -71,7 +71,7 @@ Otherwise the run logs `[TELEGRAM SKIPPED: NEUTRAL / COOLDOWN — saved to intra
 
 ### Intraday history (`intraday-history.json`)
 
-Every non-dry run appends one entry to `intraday-history.json` in the repo root: `timestampIst`, `dateIst`, `phase`, `vix`, heavyweights green/total, and for each of NIFTY and BANKNIFTY the spot, Max Pain, PCR and its change, near and outer walls, bias side, score, group votes, and 4-edge metrics (basis, basis change and trend, future vs VWAP, depth ratio, straddle value and % change, pinning). Each entry also records `telegramSent` and `skipReason` (`NEUTRAL`, `COOLDOWN`, `FNO_ERROR: …`, or `TELEGRAM_ERROR: …`). Only the last 7 trading days are kept.
+Every non-dry run appends one entry to `intraday-history.json` in the repo root: `timestampIst`, `dateIst`, `phase`, `vix`, heavyweights green/total, and for each of NIFTY, BANKNIFTY and SENSEX the spot, Max Pain, PCR and its change, near and outer walls, bias side, score, group votes, and 4-edge metrics (basis, basis change and trend, future vs VWAP, depth ratio, straddle value and % change, pinning). Each entry also records `telegramSent` and `skipReason` (`NEUTRAL`, `COOLDOWN`, `FNO_ERROR: …`, or `TELEGRAM_ERROR: …`). Only the last 7 trading days are kept.
 
 When `GITHUB_TOKEN` is set, the file is synced after every run through the GitHub Contents API to the `intraday-history` branch (override with `INTRADAY_HISTORY_BRANCH`). Keeping it off `main` avoids a commit to the deploy branch every 5 minutes. After a redeploy wipes the disk, the file is restored from that branch on the next run or read.
 
@@ -79,7 +79,7 @@ Read it with `GET /intraday-history?date=2026-12-22` (one IST day) or `GET /intr
 
 ### What each run pulls and sends
 
-Each run quotes the nearest-expiry Nifty and Bank Nifty option chains (±1000 points), India VIX, the current-month NIFTY and BANKNIFTY futures, and six heavyweights (HDFCBANK, ICICIBANK, RELIANCE, INFY, TCS, BHARTIARTL). The 5-minute changes compare against the previous snapshot from the same day.
+Each run quotes the nearest-expiry Nifty and Bank Nifty option chains (±1000 points) from the NFO instruments dump, the nearest-expiry SENSEX option chain (±2,500 points, 100-point strikes) from the BFO dump, India VIX, the current-month NIFTY, BANKNIFTY (NFO) and SENSEX (BFO) futures, and six heavyweights (HDFCBANK, ICICIBANK, RELIANCE, INFY, TCS, BHARTIARTL). The 5-minute changes compare against the previous snapshot from the same day.
 
 | Signal | What it measures |
 | --- | --- |
@@ -98,7 +98,7 @@ The bias needs 3 of 4 groups to agree, otherwise it is `NEUTRAL / NO TRADE`. A 6
 | Futures | Basis expanding and future above VWAP | Basis compressing and future below VWAP |
 | Breadth | At least 4/6 heavyweights green and buy depth > sell depth | At most 2/6 green and sell depth > buy depth |
 
-Every run that sends (see the gate above) sends two Telegram messages back to back. The first is the snapshot: VIX, heavyweights, and each index's option chain plus edge lines. The second is the trade plan, starting with `🎯 BIAS: CE` / `PE` / `NEUTRAL / NO TRADE`, and shows the suggested strike, entry trigger, target zone, hard stop-loss, and a one-line 4-edge summary. CE suggests the ITM strike just below spot and PE the strike just above (50-point steps for Nifty, 100 for Bank Nifty). NEUTRAL says "NONE — Stay Flat" and lists the breakout and breakdown strikes.
+Every run that sends (see the gate above) sends two Telegram messages back to back. The first is the snapshot: VIX, heavyweights, and each index's option chain plus edge lines. The second is the trade plan, starting with `🎯 BIAS: CE` / `PE` / `NEUTRAL / NO TRADE`, and shows the suggested strike, entry trigger, target zone, hard stop-loss, and a one-line 4-edge summary. CE suggests the ITM strike just below spot and PE the strike just above (50-point steps for Nifty, 100 for Bank Nifty and Sensex). Nifty and Bank Nifty enter on a 5-min close beyond the near wall and target the next strikes toward the outer wall, with the hard stop-loss 80 / 200 points back from the trigger. SENSEX uses a ±700-point near-wall band and fixed offsets: entry at near call wall + 30 (CE) or near put wall − 30 (PE), target 150–250 points beyond entry, hard stop-loss 250 points back from entry. If the BFO download or SENSEX quotes fail, the SENSEX block shows as unavailable (`fnoAlert.sensexError`) and NIFTY / BANKNIFTY still go out. NEUTRAL says "NONE — Stay Flat" and lists the breakout and breakdown strikes.
 
 ### NIFTY 50 live watch (`/watch.html`)
 

@@ -4,7 +4,14 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import dotenv from "dotenv";
 import { getKiteSession, istDateString } from "./kite-auth.js";
-import { contractsForExpiry, fetchQuotes, loadNfoInstruments, nearestExpiry, nearestFuture } from "./kite-data.js";
+import {
+  contractsForExpiry,
+  fetchQuotes,
+  loadBfoInstruments,
+  loadNfoInstruments,
+  nearestExpiry,
+  nearestFuture,
+} from "./kite-data.js";
 import { fetchRssHeadlines } from "./rss.js";
 import { ROOT, commitFeedToGithub, getRepoFile, putRepoFile, readFeed, writeFeed } from "./feed-store.js";
 import {
@@ -27,7 +34,6 @@ export { istTimeLabel };
 dotenv.config();
 
 const EVENTS_SEED_PATH = path.join(ROOT, "events-seed.json");
-const STRIKE_WINDOW = 1000;
 const NEAR_WALL_RATIO = 0.5;
 const STRADDLE_CRUSH_PCT = -6;
 const VOLUME_HISTORY_LEN = 8;
@@ -50,9 +56,22 @@ const RSS_FEEDS = [
 
 const VIX_QUOTE = "NSE:INDIA VIX";
 
+// strikeWindow: chain scan around spot; nearWindow: near-wall band; unwindSteps: strikes each side of ATM
+// checked for OI unwinding. SENSEX sets entryBuffer/targetPts so entry, target and SL are fixed offsets
+// from the near wall; the NSE indices keep wall-based targets.
 const INDEX_CONFIG = {
-  NIFTY: { title: "NIFTY", spotKey: "NSE:NIFTY 50", strikeStep: 50 },
-  BANKNIFTY: { title: "BANK NIFTY", spotKey: "NSE:NIFTY BANK", strikeStep: 100 },
+  NIFTY: {
+    title: "NIFTY", spotKey: "NSE:NIFTY 50", exchange: "NFO", strikeStep: 50,
+    strikeWindow: 1000, nearWindow: 250, unwindSteps: 3, slOffset: 80,
+  },
+  BANKNIFTY: {
+    title: "BANK NIFTY", spotKey: "NSE:NIFTY BANK", exchange: "NFO", strikeStep: 100,
+    strikeWindow: 1000, nearWindow: 250, unwindSteps: 3, slOffset: 200,
+  },
+  SENSEX: {
+    title: "SENSEX", spotKey: "BSE:SENSEX", exchange: "BFO", strikeStep: 100,
+    strikeWindow: 2500, nearWindow: 700, unwindSteps: 7, slOffset: 250, entryBuffer: 30, targetPts: [150, 250],
+  },
 };
 
 const HEAVYWEIGHTS = [
@@ -164,13 +183,11 @@ function wallFrom(strikes, chain, side, priorMap) {
   return best;
 }
 
-const NEAR_WALL_WINDOW_PTS = 250;
-
-// Highest-OI wall strictly within ±250 pts of spot; falls back to outer wall if none exist.
-function nearWallFrom(strikes, chain, spot, side, priorMap, outerWall) {
+// Highest-OI wall strictly within the index's near window of spot; falls back to outer wall if none exist.
+function nearWallFrom(strikes, chain, spot, side, priorMap, outerWall, windowPts) {
   const candidates = side === "CE"
-    ? strikes.filter((s) => s >= spot && s <= spot + NEAR_WALL_WINDOW_PTS)
-    : strikes.filter((s) => s >= spot - NEAR_WALL_WINDOW_PTS && s <= spot);
+    ? strikes.filter((s) => s >= spot && s <= spot + windowPts)
+    : strikes.filter((s) => s >= spot - windowPts && s <= spot);
   let best = null;
   for (const strike of candidates) {
     const row = chain.get(strike);
@@ -182,7 +199,7 @@ function nearWallFrom(strikes, chain, spot, side, priorMap, outerWall) {
   return best || outerWall;
 }
 
-function detectUnwinding(strikes, chain, spot, priorMap) {
+function detectUnwinding(strikes, chain, spot, priorMap, steps) {
   if (!priorMap) {
     return {
       strike: null,
@@ -195,7 +212,7 @@ function detectUnwinding(strikes, chain, spot, priorMap) {
   }
   const atm = nearestStrike(strikes, spot);
   const atmIdx = strikes.indexOf(atm);
-  const nearby = strikes.slice(Math.max(0, atmIdx - 3), atmIdx + 4);
+  const nearby = strikes.slice(Math.max(0, atmIdx - steps), atmIdx + steps + 1);
   const candidates = [];
   for (const strike of nearby) {
     const row = chain.get(strike);
@@ -381,7 +398,7 @@ function edgeSummary({ futures, heavyweights, straddle }) {
 }
 
 function computeBias({ name, spot, maxPain, pcr, pcrDelta, unwinding, callWall, putWall, nearCallWall, nearPutWall, futures, heavyweights, straddle, chain }) {
-  const { strikeStep } = INDEX_CONFIG[name];
+  const { strikeStep, slOffset, entryBuffer = 0, targetPts } = INDEX_CONFIG[name];
   const callUnwinding = unwinding?.signal === "UNWINDING" && unwinding.type === "CE";
   const putUnwinding = unwinding?.signal === "UNWINDING" && unwinding.type === "PE";
   const delta = Number(pcrDelta) || 0;
@@ -412,7 +429,9 @@ function computeBias({ name, spot, maxPain, pcr, pcrDelta, unwinding, callWall, 
 
   const nearR = nearCallWall?.strike;
   const nearS = nearPutWall?.strike;
-  const trigger = `CE above ${fmtStrike(nearR)} | PE below ${fmtStrike(nearS)}`;
+  const ceEntry = nearR ? nearR + entryBuffer : nearR;
+  const peEntry = nearS ? nearS - entryBuffer : nearS;
+  const trigger = `CE above ${fmtStrike(ceEntry)} | PE below ${fmtStrike(peEntry)}`;
   const base = {
     side,
     score: { bull: bullCount, bear: bearCount },
@@ -422,34 +441,34 @@ function computeBias({ name, spot, maxPain, pcr, pcrDelta, unwinding, callWall, 
     edgeSummary: edgeSummary({ futures, heavyweights, straddle }),
   };
 
-  const slOffset = name === "BANKNIFTY" ? 200 : 80;
-
   if (side === "CE") {
     const strike = Math.floor(spot / strikeStep) * strikeStep;
-    const t1 = nearR + strikeStep;
-    const t2 = Math.max(callWall?.strike || 0, nearR + 2 * strikeStep);
-    const slLevel = nearR ? nearR - slOffset : nearS;
+    const [t1, t2] = targetPts
+      ? [ceEntry + targetPts[0], ceEntry + targetPts[1]]
+      : [nearR + strikeStep, Math.max(callWall?.strike || 0, nearR + 2 * strikeStep)];
+    const slLevel = ceEntry ? ceEntry - slOffset : nearS;
     return {
       ...base,
       label: "CE",
       suggestedStrike: `${fmtStrike(strike)} CE`,
       suggestedPremium: chain.get(strike)?.ceLtp ? round2(chain.get(strike).ceLtp) : null,
-      entryTrigger: `5-min close above ${fmtStrike(nearR)}`,
+      entryTrigger: `5-min close above ${fmtStrike(ceEntry)}`,
       targetZone: `${fmtStrike(t1)}–${fmtStrike(t2)}`,
       stopLoss: `Index 5-min close below ${fmtStrike(slLevel)}`,
     };
   }
   if (side === "PE") {
     const strike = Math.ceil(spot / strikeStep) * strikeStep;
-    const t1 = nearS - strikeStep;
-    const t2 = Math.min(putWall?.strike || Infinity, nearS - 2 * strikeStep);
-    const slLevel = nearS ? nearS + slOffset : nearR;
+    const [t1, t2] = targetPts
+      ? [peEntry - targetPts[0], peEntry - targetPts[1]]
+      : [nearS - strikeStep, Math.min(putWall?.strike || Infinity, nearS - 2 * strikeStep)];
+    const slLevel = peEntry ? peEntry + slOffset : nearR;
     return {
       ...base,
       label: "PE",
       suggestedStrike: `${fmtStrike(strike)} PE`,
       suggestedPremium: chain.get(strike)?.peLtp ? round2(chain.get(strike).peLtp) : null,
-      entryTrigger: `5-min close below ${fmtStrike(nearS)}`,
+      entryTrigger: `5-min close below ${fmtStrike(peEntry)}`,
       targetZone: `${fmtStrike(t1)}–${fmtStrike(t2)}`,
       stopLoss: `Index 5-min close above ${fmtStrike(slLevel)}`,
     };
@@ -463,7 +482,7 @@ function computeBias({ name, spot, maxPain, pcr, pcrDelta, unwinding, callWall, 
     suggestedPremium: null,
     breakoutStrike: `${fmtStrike(ceBreakout)} CE`,
     breakdownStrike: `${fmtStrike(peBreakdown)} PE`,
-    entryTrigger: `${fmtStrike(ceBreakout)} CE only above ${fmtStrike(nearR)} | ${fmtStrike(peBreakdown)} PE only below ${fmtStrike(nearS)}`,
+    entryTrigger: `${fmtStrike(ceBreakout)} CE only above ${fmtStrike(ceEntry)} | ${fmtStrike(peBreakdown)} PE only below ${fmtStrike(peEntry)}`,
     targetZone: `Range ${fmtStrike(nearS)}–${fmtStrike(nearR)}`,
     stopLoss: "N/A (flat)",
     reason: pinning
@@ -475,17 +494,18 @@ function computeBias({ name, spot, maxPain, pcr, pcrDelta, unwinding, callWall, 
 /* ---------- Per-index snapshot ---------- */
 
 function buildIndexAlert({ name, instruments, quotes, spot, futRow, prior, heavyweights, today }) {
+  const { exchange, strikeWindow, nearWindow, unwindSteps } = INDEX_CONFIG[name];
   const expiry = nearestExpiry(instruments, name, today);
   if (!expiry) throw new Error(`No active ${name} expiry found`);
   const contracts = contractsForExpiry(instruments, name, expiry)
-    .filter((row) => Math.abs(Number(row.strike) - spot) <= STRIKE_WINDOW);
+    .filter((row) => Math.abs(Number(row.strike) - spot) <= strikeWindow);
 
   const chain = new Map();
   for (const row of contracts) {
     const strike = Number(row.strike);
     if (!chain.has(strike)) chain.set(strike, { ceOi: 0, peOi: 0, ceLtp: 0, peLtp: 0 });
     const entry = chain.get(strike);
-    const q = quotes[`NFO:${row.tradingsymbol}`];
+    const q = quotes[`${exchange}:${row.tradingsymbol}`];
     const oi = Number(q?.oi || 0);
     const ltp = Number(q?.last_price || 0);
     if (row.instrument_type === "CE") {
@@ -498,7 +518,7 @@ function buildIndexAlert({ name, instruments, quotes, spot, futRow, prior, heavy
   }
 
   const strikes = [...chain.keys()].sort((a, b) => a - b);
-  if (!strikes.length) throw new Error(`No ${name} strikes within ±${STRIKE_WINDOW} of spot`);
+  if (!strikes.length) throw new Error(`No ${name} strikes within ±${strikeWindow} of spot`);
 
   let callOi = 0;
   let putOi = 0;
@@ -519,10 +539,10 @@ function buildIndexAlert({ name, instruments, quotes, spot, futRow, prior, heavy
   const maxPain = computeMaxPain(strikes, chain);
   const callWall = wallFrom(strikes, chain, "CE", priorMap);
   const putWall = wallFrom(strikes, chain, "PE", priorMap);
-  const nearCallWall = nearWallFrom(strikes, chain, spot, "CE", priorMap, callWall);
-  const nearPutWall = nearWallFrom(strikes, chain, spot, "PE", priorMap, putWall);
-  const unwinding = detectUnwinding(strikes, chain, spot, priorMap);
-  const futures = futuresSignal(futRow, quotes[`NFO:${futRow?.tradingsymbol}`], spot, sameDay ? prior?.futures : null);
+  const nearCallWall = nearWallFrom(strikes, chain, spot, "CE", priorMap, callWall, nearWindow);
+  const nearPutWall = nearWallFrom(strikes, chain, spot, "PE", priorMap, putWall, nearWindow);
+  const unwinding = detectUnwinding(strikes, chain, spot, priorMap, unwindSteps);
+  const futures = futuresSignal(futRow, quotes[`${exchange}:${futRow?.tradingsymbol}`], spot, sameDay ? prior?.futures : null);
   const straddle = straddleSignal(strikes, chain, spot, expiry, sameDay ? prior?.straddle : null);
 
   return {
@@ -556,38 +576,48 @@ function publicIndexAlert(alert) {
 
 async function buildFnoAlert(existingFeed) {
   const session = await getKiteSession();
-  const instruments = await loadNfoInstruments(session);
+  const nfo = await loadNfoInstruments(session);
   const today = istDateString();
 
-  const futRows = {
-    NIFTY: nearestFuture(instruments, "NIFTY", today),
-    BANKNIFTY: nearestFuture(instruments, "BANKNIFTY", today),
-  };
+  // SENSEX is best-effort: a BFO failure must never block the NIFTY / BANKNIFTY alert.
+  let sensexError = null;
+  let bfo = null;
+  try {
+    bfo = await loadBfoInstruments(session);
+  } catch (err) {
+    sensexError = err.message;
+    console.warn(`SENSEX skipped: ${err.message}`);
+  }
+  const instrumentsFor = { NIFTY: nfo, BANKNIFTY: nfo, SENSEX: bfo };
+  const names = bfo ? ["NIFTY", "BANKNIFTY", "SENSEX"] : ["NIFTY", "BANKNIFTY"];
+  const quoteKey = (name, row) => `${INDEX_CONFIG[name].exchange}:${row.tradingsymbol}`;
+
+  const futRows = Object.fromEntries(names.map((name) => [name, nearestFuture(instrumentsFor[name], name, today)]));
   const underlyingKeys = [
-    INDEX_CONFIG.NIFTY.spotKey,
-    INDEX_CONFIG.BANKNIFTY.spotKey,
+    ...names.map((name) => INDEX_CONFIG[name].spotKey),
     VIX_QUOTE,
     ...HEAVYWEIGHTS.map((h) => h.key),
-    ...Object.values(futRows).filter(Boolean).map((row) => `NFO:${row.tradingsymbol}`),
+    ...names.filter((name) => futRows[name]).map((name) => quoteKey(name, futRows[name])),
   ];
   const underlying = await fetchQuotes(session, underlyingKeys);
 
-  const spots = {
-    NIFTY: Number(underlying[INDEX_CONFIG.NIFTY.spotKey]?.last_price),
-    BANKNIFTY: Number(underlying[INDEX_CONFIG.BANKNIFTY.spotKey]?.last_price),
-  };
+  const spots = Object.fromEntries(names.map((name) => [name, Number(underlying[INDEX_CONFIG[name].spotKey]?.last_price)]));
   if (!spots.NIFTY || !spots.BANKNIFTY) {
     throw new Error("Live NIFTY / BANKNIFTY spot quotes unavailable");
   }
 
   const optionKeys = [];
-  for (const name of ["NIFTY", "BANKNIFTY"]) {
+  for (const name of names) {
+    const instruments = instrumentsFor[name];
     const expiry = nearestExpiry(instruments, name, today);
-    if (!expiry) throw new Error(`Could not resolve nearest ${name} expiry`);
+    if (!expiry || !spots[name]) {
+      if (name !== "SENSEX") throw new Error(`Could not resolve nearest ${name} expiry`);
+      sensexError = !spots[name] ? "Live SENSEX spot quote unavailable" : "No active SENSEX expiry in BFO";
+      continue;
+    }
+    const { strikeWindow } = INDEX_CONFIG[name];
     for (const row of contractsForExpiry(instruments, name, expiry)) {
-      if (Math.abs(Number(row.strike) - spots[name]) <= STRIKE_WINDOW) {
-        optionKeys.push(`NFO:${row.tradingsymbol}`);
-      }
+      if (Math.abs(Number(row.strike) - spots[name]) <= strikeWindow) optionKeys.push(quoteKey(name, row));
     }
   }
   const quotes = { ...underlying, ...(await fetchQuotes(session, optionKeys)) };
@@ -596,7 +626,7 @@ async function buildFnoAlert(existingFeed) {
   const prior = existingFeed?.fnoAlert || {};
   const build = (name, priorIndex) => buildIndexAlert({
     name,
-    instruments,
+    instruments: instrumentsFor[name],
     quotes,
     spot: spots[name],
     futRow: futRows[name],
@@ -606,6 +636,15 @@ async function buildFnoAlert(existingFeed) {
   });
   const nifty = build("NIFTY", prior.niftyInternal || prior.nifty);
   const banknifty = build("BANKNIFTY", prior.bankniftyInternal || prior.banknifty);
+  let sensex = null;
+  if (!sensexError) {
+    try {
+      sensex = build("SENSEX", prior.sensexInternal || prior.sensex);
+    } catch (err) {
+      sensexError = err.message;
+      console.warn(`SENSEX skipped: ${err.message}`);
+    }
+  }
   const phase = resolvePhase();
 
   return {
@@ -616,8 +655,11 @@ async function buildFnoAlert(existingFeed) {
     heavyweights,
     nifty: publicIndexAlert(nifty),
     banknifty: publicIndexAlert(banknifty),
+    sensex: publicIndexAlert(sensex),
+    ...(sensexError ? { sensexError } : {}),
     niftyInternal: nifty,
     bankniftyInternal: banknifty,
+    sensexInternal: sensex,
   };
 }
 
@@ -724,6 +766,8 @@ function buildSnapshotHtml(feed) {
     "",
     indexSnapshotBlock("BANK NIFTY", alert.banknifty),
     "",
+    indexSnapshotBlock("SENSEX", alert.sensex),
+    "",
   ];
   if (phase === "PRE_MARKET") {
     const preOpen = alert.preOpenMovers;
@@ -771,6 +815,8 @@ function buildBiasHtml(feed) {
     indexBiasBlock("NIFTY", alert.nifty),
     "",
     indexBiasBlock("BANK NIFTY", alert.banknifty),
+    "",
+    indexBiasBlock("SENSEX", alert.sensex),
     "",
     `🔗 <a href="${esc(PAGE_URL)}">Open Bias Log</a>`,
   ].join("\n");
@@ -886,7 +932,7 @@ function indexRecord(d) {
 
 const GATE_PATH = path.join(os.tmpdir(), "telegram-gate-state.json");
 const GATE_COOLDOWN_MS = 15 * 60 * 1000;
-const GATE_INDICES = ["nifty", "banknifty"];
+const GATE_INDICES = ["nifty", "banknifty", "sensex"];
 
 function readGate(today) {
   try {
@@ -899,6 +945,7 @@ function readGate(today) {
     dateIst: today,
     nifty: { lastBias: null, lastSentAtMs: 0 },
     banknifty: { lastBias: null, lastSentAtMs: 0 },
+    sensex: { lastBias: null, lastSentAtMs: 0 },
   };
 }
 
@@ -937,11 +984,12 @@ function markGateSent(gate, alert, nowMs) {
 
 function stripInternal(alert) {
   if (!alert) return alert;
-  const { niftyInternal, bankniftyInternal, ...rest } = alert;
+  const { niftyInternal, bankniftyInternal, sensexInternal, ...rest } = alert;
   return {
     ...rest,
     nifty: niftyInternal || rest.nifty,
     banknifty: bankniftyInternal || rest.banknifty,
+    sensex: sensexInternal || rest.sensex || null,
   };
 }
 
@@ -1039,6 +1087,7 @@ export async function runUpdateFeed(options = {}) {
           : null,
         nifty: indexRecord(alert?.nifty),
         banknifty: indexRecord(alert?.banknifty),
+        sensex: indexRecord(alert?.sensex),
         telegramSent,
         skipReason,
       });

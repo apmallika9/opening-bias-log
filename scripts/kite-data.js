@@ -51,20 +51,29 @@ function parseCsv(text) {
   });
 }
 
-export async function loadNfoInstruments(session) {
-  const cachePath = path.join(os.tmpdir(), `kite-nfo-instruments-${istDateString()}.csv`);
+// Daily instruments dump per derivatives exchange: NFO (NIFTY, BANKNIFTY) or BFO (SENSEX).
+export async function loadInstruments(session, exchange) {
+  const cachePath = path.join(os.tmpdir(), `kite-${exchange.toLowerCase()}-instruments-${istDateString()}.csv`);
   if (fs.existsSync(cachePath)) {
     return parseCsv(fs.readFileSync(cachePath, "utf8"));
   }
-  const res = await fetch("https://api.kite.trade/instruments/NFO", {
+  const res = await fetch(`https://api.kite.trade/instruments/${exchange}`, {
     headers: getKiteAuthHeaders(session),
   });
   if (!res.ok) {
-    throw new Error(`NFO instruments download failed (${res.status})`);
+    throw new Error(`${exchange} instruments download failed (${res.status})`);
   }
   const csv = await res.text();
   fs.writeFileSync(cachePath, csv);
   return parseCsv(csv);
+}
+
+export function loadNfoInstruments(session) {
+  return loadInstruments(session, "NFO");
+}
+
+export function loadBfoInstruments(session) {
+  return loadInstruments(session, "BFO");
 }
 
 export function nearestExpiry(instruments, name, today) {
