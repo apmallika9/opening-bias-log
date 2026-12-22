@@ -748,9 +748,8 @@
 
       const gn = s.liveTicks?.giftNifty;
       if (gn && isNum(gn.lastPrice)) {
-        const isOpen = gn.marketState === "OPEN";
-        els.gnConn.className = `conn ${isOpen ? "conn-live" : "conn-warn"}`;
-        els.gnConn.textContent = isOpen ? "LIVE · 15s poll" : (gn.marketState || "Closed");
+        els.gnConn.className = `conn ${gn.live ? "conn-live" : "conn-warn"}`;
+        els.gnConn.textContent = gn.live ? "LIVE · Kite" : `No trade in 5 min · ${gn.source === "quote" ? "Kite quote" : "Kite tick"}`;
         flashPrice("giftNifty", els.gnPrice, Number(gn.lastPrice));
         els.gnPrice.textContent = fmt(gn.lastPrice);
         const tone = Number(gn.change) > 0 ? "pos" : Number(gn.change) < 0 ? "neg" : "";
