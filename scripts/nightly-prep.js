@@ -149,10 +149,20 @@ async function fetchNseParticipantOi(todayIso, priorOi) {
   return null;
 }
 
+// Each OI label carries its directional tag so CE/PE is explicit on every mover.
+const BUILDUP_LABELS = {
+  "Long Buildup": "Long Buildup · CE 🟢",
+  "Short Covering": "Short Covering · CE 🟢",
+  "Short Buildup": "Short Buildup · PE 🔴",
+  "Long Unwinding": "Long Unwinding · PE 🔴",
+};
+
 function buildupTag(changePct, oiUp) {
   if (oiUp === null) return "OI flat";
-  if (changePct >= 0) return oiUp ? "Long Buildup" : "Short Covering";
-  return oiUp ? "Short Buildup" : "Long Unwinding";
+  let base;
+  if (changePct >= 0) base = oiUp ? "Long Buildup" : "Short Covering";
+  else base = oiUp ? "Short Buildup" : "Long Unwinding";
+  return BUILDUP_LABELS[base];
 }
 
 export async function runNightlyPrep(options = {}) {

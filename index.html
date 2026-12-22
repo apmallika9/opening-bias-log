@@ -234,6 +234,7 @@
       margin-top: 12px;
     }
     .fno-grid-3 { grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); }
+    .nightly-oi { display: inline-block; margin-left: 8px; }
     @media (max-width: 820px) {
       .fno-grid { grid-template-columns: 1fr; }
     }
@@ -1178,7 +1179,7 @@
       `;
 
       const renderNightlyRows = (rows) => (rows && rows.length
-        ? rows.map((r, i) => `<div class="fno-metric">${i + 1}. <strong>${escapeHtml(r.symbol)}</strong> <span class="${toneClass(r.changePct)}">${signedPctLabel(r.changePct)}</span> · ₹${formatNum(r.last, 1)}${oiBadgeHtml(r.buildup)}</div>`).join("")
+        ? rows.map((r, i) => `<div class="fno-metric">${i + 1}. <strong>${escapeHtml(r.symbol)}</strong> <span class="${toneClass(r.changePct)}">${signedPctLabel(r.changePct)}</span> · ₹${formatNum(r.last, 1)}<span class="nightly-oi">${oiBadgeHtml(r.buildup)}</span></div>`).join("")
         : '<div class="fno-metric">Populates at 9:02 PM IST (or click 🌙 Run Nightly Prep)</div>');
 
       const newsHtml = prep?.stocksInNews?.length

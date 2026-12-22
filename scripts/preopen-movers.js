@@ -11,6 +11,8 @@ dotenv.config();
 const INDEX_NAMES = new Set(["NIFTY", "BANKNIFTY", "FINNIFTY", "MIDCPNIFTY", "NIFTYNXT50"]);
 const TOP_N = 5;
 const KNOWN_BUILDUPS = ["Long Buildup", "Short Covering", "Short Buildup", "Long Unwinding"];
+// Nightly labels carry a directional suffix ("Long Buildup · CE 🟢"); match on the base label.
+const isKnownBuildup = (label) => KNOWN_BUILDUPS.includes(String(label || "").split(" · ")[0]);
 // Share of quotes that must carry today's trade date before we treat the pre-open as published.
 const MIN_FRESH_SHARE = 0.5;
 
@@ -58,7 +60,7 @@ function priorTopBuildupMap(nightlyPrep) {
   for (const list of [nightlyPrep?.gainers, nightlyPrep?.losers]) {
     if (!Array.isArray(list)) continue;
     for (const item of list) {
-      if (item?.symbol && KNOWN_BUILDUPS.includes(item.buildup)) {
+      if (item?.symbol && isKnownBuildup(item.buildup)) {
         map.set(item.symbol, item.buildup);
       }
     }
@@ -104,7 +106,7 @@ export async function runPreOpenMovers(options = {}) {
       imbalanceLabel: side === "gainer" ? "Buy/Sell" : "Sell/Buy",
       strengthTag: computeStrength(preOpenValueCr, imbalanceRatio, side),
       priorBuildup: topBuildups.get(name) || null,
-      buildup: KNOWN_BUILDUPS.includes(tag) ? tag : null,
+      buildup: isKnownBuildup(tag) ? tag : null,
     });
   }
 

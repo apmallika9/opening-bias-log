@@ -147,7 +147,7 @@ It saves the result as `fnoAlert.preOpenReview`, shows it in the Movers card, an
 
 ### Nightly prep (9:02 PM IST)
 
-`npm run nightly-prep` quotes the current-month futures of every F&O stock, keeps the 120 most liquid, and ranks the top 5 gainers and losers versus the previous close. Each mover is tagged Long Buildup, Short Covering, Short Buildup, or Long Unwinding. The tags compare against the previous night's stored OI. On the first night, which has no stored OI yet, they are estimated from the day's OI range. "Stocks in News" headlines are added from Google News RSS, the result is saved as `nightlyPrep` in `market-feed.json`, and the wrap is sent to Telegram. When `FEED_SERVER_URL` is set the script calls the web service's `/nightly-prep`; pass `--local` to run it in-process instead.
+`npm run nightly-prep` quotes the current-month futures of every F&O stock, keeps the 120 most liquid, and ranks the top 5 gainers and losers versus the previous close. Each mover is tagged Long Buildup · CE, Short Covering · CE, Short Buildup · PE, or Long Unwinding · PE. The tags compare against the previous night's stored OI. On the first night, which has no stored OI yet, they are estimated from the day's OI range. "Stocks in News" headlines are added from Google News RSS, the result is saved as `nightlyPrep` in `market-feed.json`, and the wrap is sent to Telegram. When `FEED_SERVER_URL` is set the script calls the web service's `/nightly-prep`; pass `--local` to run it in-process instead.
 
 ### Environment variables
 
