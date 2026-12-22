@@ -17,6 +17,7 @@ const ALERT_COOLDOWN_MS = 15 * 60 * 1000;
 const SCHEDULER_INTERVAL_MS = 30 * 1000;
 const FEED_LEVELS_TTL_MS = 60 * 1000;
 const SSE_HEARTBEAT_MS = 25 * 1000;
+const OFFHOURS_QUOTE_MS = 5 * 60 * 1000;
 
 const state = {
   enabled: process.env.WS_WATCHER_ENABLED !== "false",
@@ -223,6 +224,54 @@ function seedLastTickFromFeed() {
     const snap = buildTickSnapshot(key, spot, state.prevClose[key], stamp);
     snap.fromFeed = true;
     state.liveTicks[key] = snap;
+  }
+}
+
+// Kite sends last_trade_time as IST wall-clock ("2026-12-22 15:29:59").
+function formatTradeTime(value) {
+  const raw = String(value || "").trim();
+  if (!raw) return null;
+  const date = /[zZ]|[+-]\d\d:?\d\d$/.test(raw) ? new Date(raw) : new Date(`${raw.replace(" ", "T")}+05:30`);
+  if (Number.isNaN(date.getTime())) return null;
+  return `${new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Kolkata",
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: true,
+  }).format(date).replace(" at ", ", ")} IST`;
+}
+
+// Outside the session the ticker is off, so ask Kite REST for the real last trade
+// instead of falling back to whatever spot the (possibly redeploy-reset) feed file holds.
+let offHoursQuoteAt = 0;
+let offHoursQuoteBusy = false;
+async function refreshOffHoursQuote(force = false) {
+  if (ticker || connecting || offHoursQuoteBusy) return;
+  if (!force && Date.now() - offHoursQuoteAt < OFFHOURS_QUOTE_MS) return;
+  offHoursQuoteBusy = true;
+  offHoursQuoteAt = Date.now();
+  try {
+    const session = await getKiteSession();
+    const quotes = await fetchQuotes(session, [NIFTY_KEY, SENSEX_KEY]);
+    let updated = false;
+    for (const [key, qKey] of [["nifty", NIFTY_KEY], ["sensex", SENSEX_KEY]]) {
+      const q = quotes[qKey];
+      const price = Number(q?.last_price);
+      if (!(price > 0)) continue;
+      const prevClose = Number(q?.ohlc?.close) || state.prevClose[key];
+      state.prevClose[key] = prevClose || null;
+      const stamp = formatTradeTime(q?.last_trade_time || q?.timestamp) || "Last Kite quote";
+      state.liveTicks[key] = { ...buildTickSnapshot(key, price, state.prevClose[key], stamp), fromQuote: true };
+      updated = true;
+    }
+    if (updated) broadcast();
+  } catch (err) {
+    console.warn(`Off-hours quote failed: ${err.message}`);
+  } finally {
+    offHoursQuoteBusy = false;
   }
 }
 
@@ -456,6 +505,7 @@ function reconcile() {
     state.status = state.enabled ? "outside-session" : "disabled";
     broadcast();
   }
+  if (!shouldRun) refreshOffHoursQuote();
 }
 
 export function startWsWatcher() {
