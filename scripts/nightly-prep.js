@@ -28,14 +28,23 @@ const NEWS_FEEDS = [
   },
 ];
 
-function currentStockFutures(instruments, today) {
-  const nearest = new Map();
+function stockFuturePairs(instruments, today) {
+  const byName = new Map();
   for (const row of instruments) {
     if (row.instrument_type !== "FUT" || INDEX_NAMES.has(row.name) || row.expiry < today) continue;
-    const current = nearest.get(row.name);
-    if (!current || row.expiry < current.expiry) nearest.set(row.name, row);
+    if (!byName.has(row.name)) byName.set(row.name, []);
+    byName.get(row.name).push(row);
   }
-  return [...nearest.values()];
+  const pairs = [];
+  for (const list of byName.values()) {
+    list.sort((a, b) => a.expiry.localeCompare(b.expiry));
+    pairs.push({ curr: list[0], next: list[1] || null });
+  }
+  return pairs;
+}
+
+function daysUntilExpiry(todayIso, expiryIso) {
+  return Math.round((Date.parse(`${expiryIso}T00:00:00Z`) - Date.parse(`${todayIso}T00:00:00Z`)) / 86400000);
 }
 
 const PARTICIPANT_TYPES = ["FII", "Pro", "DII", "Client"];
@@ -149,20 +158,27 @@ async function fetchNseParticipantOi(todayIso, priorOi) {
   return null;
 }
 
-// Each OI label carries its directional tag so CE/PE is explicit on every mover.
-const BUILDUP_LABELS = {
-  "Long Buildup": "Long Buildup · CE 🟢",
-  "Short Covering": "Short Covering · CE 🟢",
-  "Short Buildup": "Short Buildup · PE 🔴",
-  "Long Unwinding": "Long Unwinding · PE 🔴",
-};
+function oiChangePctFrom(q, oi, priorOi) {
+  if (Number.isFinite(priorOi) && priorOi > 0) {
+    return { oiChange: oi - priorOi, oiChangePct: round2(((oi - priorOi) / priorOi) * 100), oiMethod: "previous-night" };
+  }
+  // Kite quotes don't carry previous-day OI; position within today's OI range is the fallback read.
+  const low = Number(q?.oi_day_low) || 0;
+  const high = Number(q?.oi_day_high) || 0;
+  const mid = high > low ? (low + high) / 2 : 0;
+  const oiChangePct = mid > 0 ? round2(((oi - mid) / mid) * 100) : 0;
+  return { oiChange: null, oiChangePct, oiMethod: "estimate" };
+}
 
-function buildupTag(changePct, oiUp) {
-  if (oiUp === null) return "OI flat";
-  let base;
-  if (changePct >= 0) base = oiUp ? "Long Buildup" : "Short Covering";
-  else base = oiUp ? "Short Buildup" : "Long Unwinding";
-  return BUILDUP_LABELS[base];
+function classifyBuildup(pctChange, oiChangePct, isRollover = false) {
+  let label;
+  if (Math.abs(pctChange) <= 0.35 && oiChangePct >= 8) label = "OI Accumulation · WAIT 🟡";
+  else if (pctChange > 0.35 && oiChangePct >= 0) label = "Long Buildup · CE 🟢";
+  else if (pctChange > 0.35 && oiChangePct < 0) label = "Short Covering · CE 🟢";
+  else if (pctChange < -0.35 && oiChangePct >= 0) label = "Short Buildup · PE 🔴";
+  else if (pctChange < -0.35 && oiChangePct < 0) label = "Long Unwinding · PE 🔴";
+  else label = pctChange >= 0 ? "Mild Bullish · CE 🟢" : "Mild Bearish · PE 🔴";
+  return isRollover ? `${label} (Rollover)` : label;
 }
 
 export async function runNightlyPrep(options = {}) {
@@ -170,8 +186,15 @@ export async function runNightlyPrep(options = {}) {
   const session = await getKiteSession();
   const instruments = await loadNfoInstruments(session);
   const today = istDateString();
-  const futures = currentStockFutures(instruments, today);
-  const quotes = await fetchQuotes(session, futures.map((row) => `NFO:${row.tradingsymbol}`));
+  const pairs = stockFuturePairs(instruments, today);
+  const quoteKeys = [];
+  for (const { curr, next } of pairs) {
+    quoteKeys.push(`NFO:${curr.tradingsymbol}`);
+    if (next && daysUntilExpiry(today, curr.expiry) <= 7) {
+      quoteKeys.push(`NFO:${next.tradingsymbol}`);
+    }
+  }
+  const quotes = await fetchQuotes(session, quoteKeys);
 
   const existing = readFeed();
   const baseline = existing.nightlyPrep?.oiDate && existing.nightlyPrep.oiDate < today
@@ -180,7 +203,7 @@ export async function runNightlyPrep(options = {}) {
 
   const rows = [];
   const oiMap = {};
-  for (const row of futures) {
+  for (const { curr: row, next } of pairs) {
     const q = quotes[`NFO:${row.tradingsymbol}`];
     const last = Number(q?.last_price);
     const close = Number(q?.ohlc?.close);
@@ -189,31 +212,32 @@ export async function runNightlyPrep(options = {}) {
     if (!(last > 0) || !(close > 0)) continue;
     oiMap[row.tradingsymbol] = oi;
 
-    let oiChange = null;
-    let oiUp = null;
-    let oiMethod = "estimate";
-    if (baseline && Number.isFinite(baseline[row.tradingsymbol])) {
-      oiChange = oi - baseline[row.tradingsymbol];
-      oiUp = oiChange === 0 ? null : oiChange > 0;
-      oiMethod = "previous-night";
-    } else {
-      // Kite quotes don't carry previous-day OI; position within today's OI range is the fallback read.
-      const low = Number(q?.oi_day_low) || 0;
-      const high = Number(q?.oi_day_high) || 0;
-      if (high > low) oiUp = oi >= (low + high) / 2;
+    const pctChange = round2(((last - close) / close) * 100);
+    const { oiChange, oiChangePct, oiMethod } = oiChangePctFrom(q, oi, baseline?.[row.tradingsymbol]);
+
+    let isRollover = false;
+    if (next && daysUntilExpiry(today, row.expiry) <= 7) {
+      const nq = quotes[`NFO:${next.tradingsymbol}`];
+      const nextOi = Number(nq?.oi) || 0;
+      if (nextOi > 0) {
+        oiMap[next.tradingsymbol] = nextOi;
+        const nextStats = oiChangePctFrom(nq, nextOi, baseline?.[next.tradingsymbol]);
+        isRollover = nextStats.oiChangePct >= 15 && oiChangePct < 0;
+      }
     }
 
     rows.push({
       symbol: row.name,
       tradingsymbol: row.tradingsymbol,
       last: round2(last),
-      changePct: round2(((last - close) / close) * 100),
+      changePct: pctChange,
       // Kite zeroes volume outside the trading day, so OI value stands in as the liquidity measure.
       liquidity: Math.round((volume || oi) * last),
       oi,
       oiChange,
+      oiChangePct,
       oiMethod,
-      buildup: buildupTag(last - close, oiUp),
+      buildup: classifyBuildup(pctChange, oiChangePct, isRollover),
     });
   }
 

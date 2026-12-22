@@ -1133,10 +1133,10 @@
       if (!tag) return "";
       const key = String(tag).toLowerCase();
       let cls = "";
-      if (key.includes("long buildup") || key.includes("high conviction")) cls = "oi-long-buildup";
+      if (key.includes("long buildup") || key.includes("mild bullish") || key.includes("high conviction")) cls = "oi-long-buildup";
       else if (key.includes("short covering")) cls = "oi-short-covering";
-      else if (key.includes("short buildup") || key.includes("heavy supply")) cls = "oi-short-buildup";
-      else if (key.includes("long unwinding") || key.includes("thin") || key.includes("fade")) cls = "oi-long-unwinding";
+      else if (key.includes("short buildup") || key.includes("mild bearish") || key.includes("heavy supply")) cls = "oi-short-buildup";
+      else if (key.includes("long unwinding") || key.includes("oi accumulation") || key.includes("thin") || key.includes("fade")) cls = "oi-long-unwinding";
       return `<span class="oi-badge ${cls}">${escapeHtml(tag)}</span>`;
     }
 

@@ -10,7 +10,10 @@ dotenv.config();
 
 const INDEX_NAMES = new Set(["NIFTY", "BANKNIFTY", "FINNIFTY", "MIDCPNIFTY", "NIFTYNXT50"]);
 const TOP_N = 5;
-const KNOWN_BUILDUPS = ["Long Buildup", "Short Covering", "Short Buildup", "Long Unwinding"];
+const KNOWN_BUILDUPS = [
+  "Long Buildup", "Short Covering", "Short Buildup", "Long Unwinding",
+  "OI Accumulation", "Mild Bullish", "Mild Bearish",
+];
 // Nightly labels carry a directional suffix ("Long Buildup · CE 🟢"); match on the base label.
 const isKnownBuildup = (label) => KNOWN_BUILDUPS.includes(String(label || "").split(" · ")[0]);
 // Share of quotes that must carry today's trade date before we treat the pre-open as published.
