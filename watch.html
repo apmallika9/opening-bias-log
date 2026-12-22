@@ -337,6 +337,19 @@
       </div>
     </section>
 
+    <section class="ticker" style="margin-top:14px;">
+      <div class="ticker-top">
+        <span class="pill">GIFT NIFTY Futures</span>
+        <span class="conn" id="gn-conn">Loading…</span>
+      </div>
+      <div class="price-row">
+        <span class="price" id="gn-price">—</span>
+        <span class="change" id="gn-change"></span>
+      </div>
+      <div class="tick-time" id="gn-tick-time">Waiting for GIFT NIFTY quote</div>
+      <div class="tick-time" id="gn-range" style="margin-top:4px;"></div>
+    </section>
+
     <section class="card">
       <h2>F&amp;O Pulse <span class="sub" id="pulse-time"></span></h2>
       <div class="pulse-grid" id="pulse-grid"><div class="sub">Loading the latest 5-minute snapshot…</div></div>
@@ -547,6 +560,11 @@
       tickTime: document.getElementById("tick-time"),
       sxConn: document.getElementById("sx-conn"),
       sxPrice: document.getElementById("sx-price"),
+      gnConn: document.getElementById("gn-conn"),
+      gnPrice: document.getElementById("gn-price"),
+      gnChange: document.getElementById("gn-change"),
+      gnTickTime: document.getElementById("gn-tick-time"),
+      gnRange: document.getElementById("gn-range"),
       sxChange: document.getElementById("sx-change"),
       sxTickTime: document.getElementById("sx-tick-time"),
       sxAboveValue: document.getElementById("sx-above-value"),
@@ -635,7 +653,7 @@
     let execInputsDirty = false;
     let pnlInputsDirty = false;
 
-    let lastShownPrice = { nifty: null, sensex: null };
+    let lastShownPrice = { nifty: null, sensex: null, giftNifty: null };
     let inputsDirty = false;
     let latestStatus = null;
     let pollTimer = null;
@@ -727,6 +745,26 @@
       els.sxAboveDistance.innerHTML = distanceText(sx?.distanceToAbove, sxLv.above, "above");
       els.sxBelowDistance.innerHTML = distanceText(sx?.distanceToBelow, sxLv.below, "below");
       els.sxAboveSource.textContent = `${sxLv.source?.above === "near-oi-wall" ? "From near OI call wall" : "From OI call wall"}${sxLv.oiWalls?.aboveOi ? ` (${sxLv.oiWalls.aboveOi})` : ""}`;
+
+      const gn = s.liveTicks?.giftNifty;
+      if (gn && isNum(gn.lastPrice)) {
+        const isOpen = gn.marketState === "OPEN";
+        els.gnConn.className = `conn ${isOpen ? "conn-live" : "conn-warn"}`;
+        els.gnConn.textContent = isOpen ? "LIVE · 15s poll" : (gn.marketState || "Closed");
+        flashPrice("giftNifty", els.gnPrice, Number(gn.lastPrice));
+        els.gnPrice.textContent = fmt(gn.lastPrice);
+        const tone = Number(gn.change) > 0 ? "pos" : Number(gn.change) < 0 ? "neg" : "";
+        els.gnChange.className = `change ${tone}`;
+        els.gnChange.textContent = isNum(gn.change) ? `${signed(gn.change)} (${signed(gn.changePct)}%)` : "";
+        els.gnTickTime.textContent = `Last update ${gn.tickTimeIst || "—"}${isNum(gn.prevClose) ? ` · Prev close ${fmt(gn.prevClose)}` : ""}`;
+        const spread = isNum(t?.lastPrice) ? Number(gn.lastPrice) - Number(t.lastPrice) : null;
+        const parts = [];
+        if (isNum(gn.open)) parts.push(`O ${fmt(gn.open)}`);
+        if (isNum(gn.high)) parts.push(`H ${fmt(gn.high)}`);
+        if (isNum(gn.low)) parts.push(`L ${fmt(gn.low)}`);
+        if (spread !== null) parts.push(`vs NIFTY ${signed(spread)} pts`);
+        els.gnRange.textContent = parts.join(" · ");
+      }
       els.sxBelowSource.textContent = `${sxLv.source?.below === "near-oi-wall" ? "From near OI put wall" : "From OI put wall"}${sxLv.oiWalls?.belowOi ? ` (${sxLv.oiWalls.belowOi})` : ""}`;
 
       els.aboveValue.textContent = isNum(lv.above) ? fmt(lv.above, 0) : "—";

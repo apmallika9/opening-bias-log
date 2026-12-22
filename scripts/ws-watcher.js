@@ -18,6 +18,8 @@ const SCHEDULER_INTERVAL_MS = 30 * 1000;
 const FEED_LEVELS_TTL_MS = 60 * 1000;
 const SSE_HEARTBEAT_MS = 25 * 1000;
 const OFFHOURS_QUOTE_MS = 5 * 60 * 1000;
+const GIFT_NIFTY_URL = "https://appfeeds.moneycontrol.com/jsonapi/market/indices&ind_id=in%3Bgsx";
+const GIFT_POLL_MS = 15 * 1000;
 
 const state = {
   enabled: process.env.WS_WATCHER_ENABLED !== "false",
@@ -25,7 +27,7 @@ const state = {
   status: "idle",
   lastError: null,
   prevClose: { nifty: null, sensex: null },
-  liveTicks: { nifty: null, sensex: null },
+  liveTicks: { nifty: null, sensex: null, giftNifty: null },
   customLevels: { nifty: { above: null, below: null } },
   lastAlerts: [],
 };
@@ -508,10 +510,57 @@ function reconcile() {
   if (!shouldRun) refreshOffHoursQuote();
 }
 
+function parseCommaNum(v) {
+  const n = Number(String(v ?? "").replace(/,/g, "").trim());
+  return Number.isFinite(n) ? n : null;
+}
+
+let giftBusy = false;
+async function refreshGiftNifty() {
+  if (giftBusy) return;
+  giftBusy = true;
+  try {
+    const res = await fetch(GIFT_NIFTY_URL, {
+      headers: { "User-Agent": "Mozilla/5.0" },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!res.ok) return;
+    const idx = (await res.json())?.indices;
+    const price = parseCommaNum(idx?.lastprice);
+    if (!(price > 0)) return;
+    const prevClose = parseCommaNum(idx?.prevclose);
+    const change = parseCommaNum(idx?.change) ?? (prevClose ? round2(price - prevClose) : null);
+    const changePct = parseCommaNum(idx?.percentchange) ?? (prevClose ? round2((change / prevClose) * 100) : null);
+    const tickTimeIst = idx?.lastupdated ? `${idx.lastupdated} IST` : istClock().hms;
+    const next = {
+      lastPrice: round2(price),
+      prevClose,
+      change: change !== null ? round2(change) : null,
+      changePct: changePct !== null ? round2(changePct) : null,
+      open: parseCommaNum(idx?.open),
+      high: parseCommaNum(idx?.high),
+      low: parseCommaNum(idx?.low),
+      marketState: String(idx?.market_state || "").toUpperCase() || null,
+      tickTimeIst,
+    };
+    const prev = state.liveTicks.giftNifty;
+    state.liveTicks.giftNifty = next;
+    if (!prev || prev.lastPrice !== next.lastPrice || prev.tickTimeIst !== next.tickTimeIst || prev.marketState !== next.marketState) {
+      broadcast();
+    }
+  } catch (err) {
+    console.warn(`GIFT NIFTY poll failed: ${err.message}`);
+  } finally {
+    giftBusy = false;
+  }
+}
+
 export function startWsWatcher() {
   subscribeExecutor(broadcast);
   startExecutor();
   seedLastTickFromFeed();
   reconcile();
   setInterval(reconcile, SCHEDULER_INTERVAL_MS);
+  refreshGiftNifty();
+  setInterval(refreshGiftNifty, GIFT_POLL_MS);
 }
