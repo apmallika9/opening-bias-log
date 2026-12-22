@@ -3,7 +3,33 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-export const FEED_PATH = path.join(ROOT, "market-feed.json");
+const REPO_FEED_PATH = path.join(ROOT, "market-feed.json");
+const DATA_DIR = "/data";
+const VOLUME_FEED_PATH = path.join(DATA_DIR, "market-feed.json");
+
+// With a Railway volume mounted at /data the feed lives there, so it survives redeploys.
+// Without one, it stays in the repo folder as before.
+export const FEED_ON_VOLUME = fs.existsSync(DATA_DIR);
+export const FEED_PATH = FEED_ON_VOLUME ? VOLUME_FEED_PATH : REPO_FEED_PATH;
+
+function feedUpdatedAt(file) {
+  try {
+    return Date.parse(JSON.parse(fs.readFileSync(file, "utf8")).updatedAt) || 0;
+  } catch {
+    return 0;
+  }
+}
+
+// Seed the volume from the repo copy on boot, and again after any deploy that ships a newer repo
+// feed (for example the GitHub Actions pre-market job), so repo-side updates still reach the server.
+if (FEED_ON_VOLUME && fs.existsSync(REPO_FEED_PATH)) {
+  const repoAt = feedUpdatedAt(REPO_FEED_PATH);
+  const volumeAt = fs.existsSync(VOLUME_FEED_PATH) ? feedUpdatedAt(VOLUME_FEED_PATH) : -1;
+  if (repoAt > volumeAt) {
+    fs.copyFileSync(REPO_FEED_PATH, VOLUME_FEED_PATH);
+    console.log(`Feed seeded to ${VOLUME_FEED_PATH} from repo copy`);
+  }
+}
 
 export function readFeed() {
   try {
@@ -94,6 +120,8 @@ export async function putRepoFile(filePath, content, message, branch) {
 }
 
 export async function commitFeedToGithub(feedJson, message = "chore: update live market feed and F&O alert") {
+  // Each commit to main redeploys the service and boots it back into PAPER, so the volume copy is the source.
+  if (FEED_ON_VOLUME) return { skipped: true, reason: "feed stored on /data volume; not committed to main" };
   const token = process.env.GITHUB_TOKEN;
   const repo = process.env.GITHUB_REPO || "apmallika9/opening-bias-log";
   if (!token) {
