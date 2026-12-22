@@ -1012,7 +1012,50 @@ function gradePreOpenPick(pick, side, quote) {
   return { ...pick, closePrice: round2(closePrice), postOpenMovePct, outcome, outcomeCode };
 }
 
-async function gradePreOpenMovers(movers) {
+const PATH_MOVE_PCT = 0.35;
+// 09:15–15:50 at one point per 5-minute run.
+const PATH_HISTORY_MAX = 78;
+
+function trackPreOpenPick(pick, side, quote, timeIst) {
+  const preOpenPrice = Number(pick.preOpenPrice ?? pick.price);
+  const livePrice = Number(quote?.last_price);
+  if (!(preOpenPrice > 0) || !(livePrice > 0)) return pick;
+  const vwap = Number(quote?.average_price) || null;
+  const postOpenMovePct = +(((livePrice - preOpenPrice) / preOpenPrice) * 100).toFixed(2);
+  const aboveVwap = vwap ? livePrice >= vwap : null;
+  const move = signedPct(postOpenMovePct);
+  let pathStatus = "CHOPPY";
+  let pathBadge = `⚖️ Consolidating (${move})`;
+  if (side === "gainer") {
+    if (postOpenMovePct >= PATH_MOVE_PCT && aboveVwap === true) {
+      pathStatus = "ON_PATH";
+      pathBadge = `✅ On Path (${move} · >VWAP)`;
+    } else if (postOpenMovePct <= -PATH_MOVE_PCT && aboveVwap === false) {
+      pathStatus = "REVERSING";
+      pathBadge = `❌ Gap Trap (${move} · <VWAP)`;
+    }
+  } else if (postOpenMovePct <= -PATH_MOVE_PCT && aboveVwap === false) {
+    pathStatus = "ON_PATH";
+    pathBadge = `✅ On Path (${move} · <VWAP)`;
+  } else if (postOpenMovePct >= PATH_MOVE_PCT && aboveVwap === true) {
+    pathStatus = "REVERSING";
+    pathBadge = `❌ Reversing (${move} · >VWAP)`;
+  }
+  const pathHistory = [...(pick.pathHistory || []), { timeIst, postOpenMovePct }].slice(-PATH_HISTORY_MAX);
+  return {
+    ...pick,
+    livePrice: round2(livePrice),
+    vwap: vwap ? round2(vwap) : null,
+    postOpenMovePct,
+    aboveVwap,
+    pathStatus,
+    pathBadge,
+    pathHistory,
+  };
+}
+
+// Runs on every INTRADAY_5M / POST_MARKET run: live path vs the 9:11 call, plus the closing grade post-market.
+async function trackPreOpenMovers(movers, { grade }) {
   const picks = [...(movers.gainers || []), ...(movers.losers || [])];
   if (!picks.length) return movers;
   const session = await getKiteSession();
@@ -1020,21 +1063,42 @@ async function gradePreOpenMovers(movers) {
   const today = istDateString();
   const fresh = picks.filter((p) => quoteDate(quotes[`NSE:${p.symbol}`]) === today).length / picks.length;
   if (fresh < PREOPEN_MIN_FRESH_SHARE) {
-    console.warn("Pre-open scorecard skipped: close quotes are not from today's session");
+    console.warn("Pre-open path tracking skipped: quotes are not from today's session");
     return movers;
   }
-  const gainers = (movers.gainers || []).map((p) => gradePreOpenPick(p, "gainer", quotes[`NSE:${p.symbol}`]));
-  const losers = (movers.losers || []).map((p) => gradePreOpenPick(p, "loser", quotes[`NSE:${p.symbol}`]));
-  const graded = [...gainers, ...losers].filter((r) => r.outcomeCode !== "SKIPPED");
-  const count = (code) => graded.filter((r) => r.outcomeCode === code).length;
-  return {
-    ...movers,
-    gainers,
-    losers,
-    gradedAt: new Date().toISOString(),
-    gradedAtIst: istTimeLabel(),
-    scorecard: { graded: graded.length, continued: count("CONTINUED"), reversed: count("REVERSED"), flat: count("FLAT") },
+  const timeIst = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit", hour12: false,
+  }).format(new Date());
+  const quoteFor = (p) => quotes[`NSE:${p.symbol}`];
+  let gainers = (movers.gainers || []).map((p) => trackPreOpenPick(p, "gainer", quoteFor(p), timeIst));
+  let losers = (movers.losers || []).map((p) => trackPreOpenPick(p, "loser", quoteFor(p), timeIst));
+
+  const tracked = [...gainers, ...losers].filter((r) => r.pathStatus);
+  const pathCount = (s) => tracked.filter((r) => r.pathStatus === s).length;
+  const pathCounts = {
+    tracked: tracked.length,
+    onPath: pathCount("ON_PATH"),
+    reversing: pathCount("REVERSING"),
+    choppy: pathCount("CHOPPY"),
   };
+  const next = {
+    ...movers,
+    pathCheckedAt: new Date().toISOString(),
+    pathCheckedAtIst: istTimeLabel(),
+    pathCounts,
+    scorecardSummary: `On Path: ${pathCounts.onPath}/${pathCounts.tracked} · Reversing: ${pathCounts.reversing}/${pathCounts.tracked}`,
+  };
+
+  if (grade) {
+    gainers = gainers.map((p) => gradePreOpenPick(p, "gainer", quoteFor(p)));
+    losers = losers.map((p) => gradePreOpenPick(p, "loser", quoteFor(p)));
+    const graded = [...gainers, ...losers].filter((r) => r.outcomeCode !== "SKIPPED");
+    const count = (code) => graded.filter((r) => r.outcomeCode === code).length;
+    next.gradedAt = next.pathCheckedAt;
+    next.gradedAtIst = next.pathCheckedAtIst;
+    next.scorecard = { graded: graded.length, continued: count("CONTINUED"), reversed: count("REVERSED"), flat: count("FLAT") };
+  }
+  return { ...next, gainers, losers };
 }
 
 function preOpenScorecardLines(movers) {
@@ -1081,16 +1145,17 @@ export async function runUpdateFeed(options = {}) {
   }
 
   // Keep today's pre-open movers (9:11 AM cron) and 3:40 PM review all day; drop yesterday's so they
-  // never display as current. Post-market runs grade the 9:11 picks against the close.
+  // never display as current. Intraday runs track each pick's path; post-market runs also grade the close.
   const today = istDateString();
   let keepPreOpen = preOpenDate(existing.fnoAlert?.preOpenMovers) === today
     ? existing.fnoAlert.preOpenMovers
     : null;
-  if (keepPreOpen && resolvePhase() === "POST_MARKET") {
+  const runPhase = resolvePhase();
+  if (keepPreOpen && (runPhase === "INTRADAY_5M" || runPhase === "POST_MARKET")) {
     try {
-      keepPreOpen = await gradePreOpenMovers(keepPreOpen);
+      keepPreOpen = await trackPreOpenMovers(keepPreOpen, { grade: runPhase === "POST_MARKET" });
     } catch (err) {
-      console.warn(`Pre-open scorecard failed: ${err.message}`);
+      console.warn(`Pre-open path tracking failed: ${err.message}`);
     }
   }
   const keepReview = existing.fnoAlert?.preOpenReview?.date === today ? existing.fnoAlert.preOpenReview : null;
