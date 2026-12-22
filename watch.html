@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>NIFTY 50 Live Watch</title>
+  <title>NIFTY 50 &amp; SENSEX Live Watch</title>
   <style>
     :root {
       --bg: #070d16;
@@ -265,7 +265,7 @@
   <div class="wrap">
     <header>
       <div>
-        <h1>NIFTY 50 Live Watch</h1>
+        <h1>NIFTY 50 &amp; SENSEX Live Watch</h1>
         <p class="sub">Live spot vs your Watch Above / Below levels · alerts within ±<span id="proximity">10</span> pts</p>
       </div>
       <a href="./">← Back to Bias Log</a>
@@ -294,6 +294,33 @@
           <div class="level-value" id="below-value">—</div>
           <div class="level-distance" id="below-distance"></div>
           <div class="level-source" id="below-source"></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="ticker" style="margin-top:14px;">
+      <div class="ticker-top">
+        <span class="pill">SENSEX Live Ticker</span>
+        <span class="conn" id="sx-conn">Connecting…</span>
+      </div>
+      <div class="price-row">
+        <span class="price" id="sx-price">—</span>
+        <span class="change" id="sx-change"></span>
+      </div>
+      <div class="tick-time" id="sx-tick-time">Waiting for the first tick</div>
+
+      <div class="levels">
+        <div class="level level-above" id="sx-level-above">
+          <div class="level-label">Near Resistance (OI Wall)</div>
+          <div class="level-value" id="sx-above-value">—</div>
+          <div class="level-distance" id="sx-above-distance"></div>
+          <div class="level-source" id="sx-above-source"></div>
+        </div>
+        <div class="level level-below" id="sx-level-below">
+          <div class="level-label">Near Support (OI Wall)</div>
+          <div class="level-value" id="sx-below-value">—</div>
+          <div class="level-distance" id="sx-below-distance"></div>
+          <div class="level-source" id="sx-below-source"></div>
         </div>
       </div>
     </section>
@@ -476,6 +503,16 @@
       price: document.getElementById("price"),
       change: document.getElementById("change"),
       tickTime: document.getElementById("tick-time"),
+      sxConn: document.getElementById("sx-conn"),
+      sxPrice: document.getElementById("sx-price"),
+      sxChange: document.getElementById("sx-change"),
+      sxTickTime: document.getElementById("sx-tick-time"),
+      sxAboveValue: document.getElementById("sx-above-value"),
+      sxBelowValue: document.getElementById("sx-below-value"),
+      sxAboveDistance: document.getElementById("sx-above-distance"),
+      sxBelowDistance: document.getElementById("sx-below-distance"),
+      sxAboveSource: document.getElementById("sx-above-source"),
+      sxBelowSource: document.getElementById("sx-below-source"),
       proximity: document.getElementById("proximity"),
       levelAbove: document.getElementById("level-above"),
       levelBelow: document.getElementById("level-below"),
@@ -544,7 +581,7 @@
     };
     let execInputsDirty = false;
 
-    let lastShownPrice = null;
+    let lastShownPrice = { nifty: null, sensex: null };
     let inputsDirty = false;
     let latestStatus = null;
     let pollTimer = null;
@@ -581,18 +618,21 @@
       els.conn.className = `conn ${cls}`;
       els.conn.textContent = text;
       els.conn.title = s.lastError || "";
+      els.sxConn.className = `conn ${cls}`;
+      els.sxConn.textContent = text;
+      els.sxConn.title = s.lastError || "";
       els.btnEnabled.textContent = s.enabled ? "Pause Ticker" : "Resume Ticker";
     }
 
-    function flashPrice(price) {
-      if (lastShownPrice !== null && price !== lastShownPrice) {
-        const cls = price > lastShownPrice ? "flash-up" : "flash-down";
-        els.price.classList.remove("flash-up", "flash-down");
-        void els.price.offsetWidth;
-        els.price.classList.add(cls);
-        setTimeout(() => els.price.classList.remove(cls), 120);
+    function flashPrice(key, el, price) {
+      if (lastShownPrice[key] !== null && price !== lastShownPrice[key]) {
+        const cls = price > lastShownPrice[key] ? "flash-up" : "flash-down";
+        el.classList.remove("flash-up", "flash-down");
+        void el.offsetWidth;
+        el.classList.add(cls);
+        setTimeout(() => el.classList.remove(cls), 120);
       }
-      lastShownPrice = price;
+      lastShownPrice[key] = price;
     }
 
     function distanceText(distance, level, side) {
@@ -610,13 +650,30 @@
       els.proximity.textContent = s.proximityPts ?? 10;
 
       if (t && isNum(t.lastPrice)) {
-        flashPrice(Number(t.lastPrice));
+        flashPrice("nifty", els.price, Number(t.lastPrice));
         els.price.textContent = fmt(t.lastPrice);
         const tone = Number(t.change) > 0 ? "pos" : Number(t.change) < 0 ? "neg" : "";
         els.change.className = `change ${tone}`;
         els.change.textContent = isNum(t.change) ? `${signed(t.change)} (${signed(t.changePct)}%)` : "";
         els.tickTime.textContent = `Last tick ${t.tickTimeIst || "—"}${isNum(t.prevClose) ? ` · Prev close ${fmt(t.prevClose)}` : ""}`;
       }
+
+      const sx = s.liveTicks?.sensex;
+      const sxLv = s.effectiveLevels?.sensex || {};
+      if (sx && isNum(sx.lastPrice)) {
+        flashPrice("sensex", els.sxPrice, Number(sx.lastPrice));
+        els.sxPrice.textContent = fmt(sx.lastPrice);
+        const tone = Number(sx.change) > 0 ? "pos" : Number(sx.change) < 0 ? "neg" : "";
+        els.sxChange.className = `change ${tone}`;
+        els.sxChange.textContent = isNum(sx.change) ? `${signed(sx.change)} (${signed(sx.changePct)}%)` : "";
+        els.sxTickTime.textContent = `Last tick ${sx.tickTimeIst || "—"}${isNum(sx.prevClose) ? ` · Prev close ${fmt(sx.prevClose)}` : ""}`;
+      }
+      els.sxAboveValue.textContent = isNum(sxLv.above) ? fmt(sxLv.above, 0) : "—";
+      els.sxBelowValue.textContent = isNum(sxLv.below) ? fmt(sxLv.below, 0) : "—";
+      els.sxAboveDistance.innerHTML = distanceText(sx?.distanceToAbove, sxLv.above, "above");
+      els.sxBelowDistance.innerHTML = distanceText(sx?.distanceToBelow, sxLv.below, "below");
+      els.sxAboveSource.textContent = `${sxLv.source?.above === "near-oi-wall" ? "From near OI call wall" : "From OI call wall"}${sxLv.oiWalls?.aboveOi ? ` (${sxLv.oiWalls.aboveOi})` : ""}`;
+      els.sxBelowSource.textContent = `${sxLv.source?.below === "near-oi-wall" ? "From near OI put wall" : "From OI put wall"}${sxLv.oiWalls?.belowOi ? ` (${sxLv.oiWalls.belowOi})` : ""}`;
 
       els.aboveValue.textContent = isNum(lv.above) ? fmt(lv.above, 0) : "—";
       els.belowValue.textContent = isNum(lv.below) ? fmt(lv.below, 0) : "—";

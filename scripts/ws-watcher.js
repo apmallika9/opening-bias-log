@@ -7,7 +7,9 @@ import { PAGE_URL, compactOi, esc, fmtNum, round2, sendTelegramMessages, signed,
 
 const NIFTY_KEY = "NSE:NIFTY 50";
 const NIFTY_TOKEN = 256265;
-const NEAR_WALL_WINDOW_PTS = 250;
+const SENSEX_KEY = "BSE:SENSEX";
+const SENSEX_TOKEN = 265;
+const NEAR_WALL_WINDOW_PTS = { nifty: 250, sensex: 700 };
 const SESSION_START_MINS = 8 * 60 + 59;
 const SESSION_END_MINS = 15 * 60 + 50;
 const PROXIMITY_PTS = 10;
@@ -21,8 +23,8 @@ const state = {
   connected: false,
   status: "idle",
   lastError: null,
-  prevClose: null,
-  liveTicks: { nifty: null },
+  prevClose: { nifty: null, sensex: null },
+  liveTicks: { nifty: null, sensex: null },
   customLevels: { nifty: { above: null, below: null } },
   lastAlerts: [],
 };
@@ -30,7 +32,7 @@ const state = {
 let ticker = null;
 let connecting = false;
 let lastPrice = null;
-let feedLevelsCache = { at: 0, above: null, below: null, aboveOi: null, belowOi: null, aboveIsNear: false, belowIsNear: false };
+let feedLevelsCache = { at: 0, nifty: null, sensex: null };
 const cooldowns = new Map();
 const sseClients = new Set();
 
@@ -58,15 +60,15 @@ function inSession(date = new Date()) {
   return minutes >= SESSION_START_MINS && minutes <= SESSION_END_MINS;
 }
 
-function nearWallFromOiMap(oiMap, spot, side) {
+function nearWallFromOiMap(oiMap, spot, side, windowPts) {
   if (!oiMap || !(spot > 0)) return null;
   let best = null;
   for (const [k, row] of Object.entries(oiMap)) {
     const strike = Number(k);
     if (!Number.isFinite(strike)) continue;
     const inRange = side === "CE"
-      ? strike >= spot && strike <= spot + NEAR_WALL_WINDOW_PTS
-      : strike >= spot - NEAR_WALL_WINDOW_PTS && strike <= spot;
+      ? strike >= spot && strike <= spot + windowPts
+      : strike >= spot - windowPts && strike <= spot;
     if (!inRange) continue;
     const oi = Number(side === "CE" ? row?.ce : row?.pe) || 0;
     if (oi > 0 && (!best || oi > best.oi)) best = { strike, oi };
@@ -74,16 +76,13 @@ function nearWallFromOiMap(oiMap, spot, side) {
   return best;
 }
 
-function getDefaultLevels() {
-  if (Date.now() - feedLevelsCache.at < FEED_LEVELS_TTL_MS) return feedLevelsCache;
-  const nifty = readFeed().fnoAlert?.nifty;
-  const spot = Number(nifty?.spot) || 0;
-  const nearAbove = nifty?.nearCallWall?.strike ? nifty.nearCallWall : nearWallFromOiMap(nifty?.oiMap, spot, "CE");
-  const nearBelow = nifty?.nearPutWall?.strike ? nifty.nearPutWall : nearWallFromOiMap(nifty?.oiMap, spot, "PE");
-  const aboveWall = nearAbove || nifty?.callWall || null;
-  const belowWall = nearBelow || nifty?.putWall || null;
-  feedLevelsCache = {
-    at: Date.now(),
+function defaultLevelsFor(idxData, windowPts) {
+  const spot = Number(idxData?.spot) || 0;
+  const nearAbove = idxData?.nearCallWall?.strike ? idxData.nearCallWall : nearWallFromOiMap(idxData?.oiMap, spot, "CE", windowPts);
+  const nearBelow = idxData?.nearPutWall?.strike ? idxData.nearPutWall : nearWallFromOiMap(idxData?.oiMap, spot, "PE", windowPts);
+  const aboveWall = nearAbove || idxData?.callWall || null;
+  const belowWall = nearBelow || idxData?.putWall || null;
+  return {
     above: aboveWall?.strike ?? null,
     below: belowWall?.strike ?? null,
     aboveOi: aboveWall?.oi ? compactOi(aboveWall.oi) : null,
@@ -91,12 +90,22 @@ function getDefaultLevels() {
     aboveIsNear: Boolean(nearAbove),
     belowIsNear: Boolean(nearBelow),
   };
+}
+
+function getDefaultLevels() {
+  if (Date.now() - feedLevelsCache.at < FEED_LEVELS_TTL_MS && feedLevelsCache.nifty) return feedLevelsCache;
+  const fno = readFeed().fnoAlert;
+  feedLevelsCache = {
+    at: Date.now(),
+    nifty: defaultLevelsFor(fno?.nifty, NEAR_WALL_WINDOW_PTS.nifty),
+    sensex: defaultLevelsFor(fno?.sensex, NEAR_WALL_WINDOW_PTS.sensex),
+  };
   return feedLevelsCache;
 }
 
 function effectiveLevels() {
   const custom = state.customLevels.nifty;
-  const oi = getDefaultLevels();
+  const { nifty: oi, sensex: sx } = getDefaultLevels();
   return {
     nifty: {
       above: custom.above ?? oi.above,
@@ -110,6 +119,20 @@ function effectiveLevels() {
         below: oi.below,
         aboveOi: oi.aboveOi,
         belowOi: oi.belowOi,
+      },
+    },
+    sensex: {
+      above: sx.above,
+      below: sx.below,
+      source: {
+        above: sx.aboveIsNear ? "near-oi-wall" : "oi-wall",
+        below: sx.belowIsNear ? "near-oi-wall" : "oi-wall",
+      },
+      oiWalls: {
+        above: sx.above,
+        below: sx.below,
+        aboveOi: sx.aboveOi,
+        belowOi: sx.belowOi,
       },
     },
   };
@@ -162,8 +185,8 @@ function parseLevel(value) {
   return Number.isFinite(n) && n > 0 ? round2(n) : undefined;
 }
 
-function buildTickSnapshot(price, prevClose, tickTimeIst) {
-  const { above, below } = effectiveLevels().nifty;
+function buildTickSnapshot(key, price, prevClose, tickTimeIst) {
+  const { above, below } = effectiveLevels()[key] || {};
   const change = prevClose ? round2(price - prevClose) : null;
   return {
     lastPrice: round2(price),
@@ -177,25 +200,30 @@ function buildTickSnapshot(price, prevClose, tickTimeIst) {
 }
 
 function refreshTickDistances() {
-  const cur = state.liveTicks.nifty;
-  if (!cur || !(cur.lastPrice > 0)) return;
-  const snap = buildTickSnapshot(cur.lastPrice, cur.prevClose, cur.tickTimeIst);
-  snap.fromFeed = cur.fromFeed;
-  state.liveTicks.nifty = snap;
+  for (const key of ["nifty", "sensex"]) {
+    const cur = state.liveTicks[key];
+    if (!cur || !(cur.lastPrice > 0)) continue;
+    const snap = buildTickSnapshot(key, cur.lastPrice, cur.prevClose, cur.tickTimeIst);
+    snap.fromFeed = cur.fromFeed;
+    state.liveTicks[key] = snap;
+  }
 }
 
 // Shows the last feed spot while no live tick exists. Re-reads the feed whenever
 // the current value is itself a feed seed, so a refreshed feed replaces stale data.
 function seedLastTickFromFeed() {
-  const cur = state.liveTicks.nifty;
-  if (cur && !cur.fromFeed) return;
   const fno = readFeed().fnoAlert;
-  const spot = Number(fno?.nifty?.spot);
-  if (!(spot > 0)) return;
-  if (cur && cur.fromFeed && cur.tickTimeIst === (fno?.istTime || "Last feed") && cur.lastPrice === round2(spot)) return;
-  const snap = buildTickSnapshot(spot, state.prevClose, fno?.istTime || "Last feed");
-  snap.fromFeed = true;
-  state.liveTicks.nifty = snap;
+  for (const key of ["nifty", "sensex"]) {
+    const cur = state.liveTicks[key];
+    if (cur && !cur.fromFeed) continue;
+    const spot = Number(fno?.[key]?.spot);
+    if (!(spot > 0)) continue;
+    const stamp = fno?.istTime || "Last feed";
+    if (cur && cur.fromFeed && cur.tickTimeIst === stamp && cur.lastPrice === round2(spot)) continue;
+    const snap = buildTickSnapshot(key, spot, state.prevClose[key], stamp);
+    snap.fromFeed = true;
+    state.liveTicks[key] = snap;
+  }
 }
 
 export function setLevels({ above, below }) {
@@ -242,7 +270,7 @@ async function sendLevelAlert(side, level, event) {
     const session = await getKiteSession();
     const quote = (await fetchQuotes(session, [NIFTY_KEY]))[NIFTY_KEY] || {};
     const spot = Number(quote.last_price) || lastPrice;
-    const prevClose = Number(quote.ohlc?.close) || state.prevClose;
+    const prevClose = Number(quote.ohlc?.close) || state.prevClose.nifty;
     const change = prevClose ? spot - prevClose : null;
     const distance = round2(Math.abs(spot - level));
     const action = event === "crossed"
@@ -292,16 +320,27 @@ function checkLevels(price, prev) {
 /* ---------- Ticker lifecycle ---------- */
 
 function onTicks(ticks) {
-  const tick = ticks.find((t) => t.instrument_token === NIFTY_TOKEN);
-  const price = Number(tick?.last_price);
-  if (!(price > 0)) return;
+  let updated = false;
+  const nowIst = istClock().hms;
 
-  state.liveTicks.nifty = buildTickSnapshot(price, state.prevClose, istClock().hms);
+  const niftyTick = ticks.find((t) => t.instrument_token === NIFTY_TOKEN);
+  const niftyPrice = Number(niftyTick?.last_price);
+  if (niftyPrice > 0) {
+    state.liveTicks.nifty = buildTickSnapshot("nifty", niftyPrice, state.prevClose.nifty, nowIst);
+    const prev = lastPrice;
+    lastPrice = niftyPrice;
+    checkLevels(niftyPrice, prev);
+    updated = true;
+  }
 
-  const prev = lastPrice;
-  lastPrice = price;
-  checkLevels(price, prev);
-  broadcast();
+  const sensexTick = ticks.find((t) => t.instrument_token === SENSEX_TOKEN);
+  const sensexPrice = Number(sensexTick?.last_price);
+  if (sensexPrice > 0) {
+    state.liveTicks.sensex = buildTickSnapshot("sensex", sensexPrice, state.prevClose.sensex, nowIst);
+    updated = true;
+  }
+
+  if (updated) broadcast();
 }
 
 async function startTicker() {
@@ -311,21 +350,29 @@ async function startTicker() {
   broadcast();
   try {
     const session = await getKiteSession();
-    const quote = (await fetchQuotes(session, [NIFTY_KEY]))[NIFTY_KEY];
-    state.prevClose = Number(quote?.ohlc?.close) || null;
-    if (Number(quote?.last_price) > 0) {
-      state.liveTicks.nifty = buildTickSnapshot(Number(quote.last_price), state.prevClose, istClock().hms);
-      broadcast();
+    const quotes = await fetchQuotes(session, [NIFTY_KEY, SENSEX_KEY]);
+    const niftyQ = quotes[NIFTY_KEY];
+    const sensexQ = quotes[SENSEX_KEY];
+    state.prevClose.nifty = Number(niftyQ?.ohlc?.close) || null;
+    state.prevClose.sensex = Number(sensexQ?.ohlc?.close) || null;
+    const nowIst = istClock().hms;
+    if (Number(niftyQ?.last_price) > 0) {
+      state.liveTicks.nifty = buildTickSnapshot("nifty", Number(niftyQ.last_price), state.prevClose.nifty, nowIst);
     }
+    if (Number(sensexQ?.last_price) > 0) {
+      state.liveTicks.sensex = buildTickSnapshot("sensex", Number(sensexQ.last_price), state.prevClose.sensex, nowIst);
+    }
+    broadcast();
 
+    const tokens = [NIFTY_TOKEN, SENSEX_TOKEN];
     ticker = new KiteTicker({ api_key: session.apiKey, access_token: session.accessToken });
     ticker.autoReconnect(true, 50, 5);
     ticker.on("connect", () => {
       state.connected = true;
       state.status = "live";
       state.lastError = null;
-      ticker.subscribe([NIFTY_TOKEN]);
-      ticker.setMode(ticker.modeLTP, [NIFTY_TOKEN]);
+      ticker.subscribe(tokens);
+      ticker.setMode(ticker.modeLTP, tokens);
       broadcast();
     });
     ticker.on("ticks", onTicks);
