@@ -188,6 +188,16 @@
     .mode-badge { font-size: 0.78rem; font-weight: 800; padding: 3px 10px; border-radius: 999px; letter-spacing: 0.05em; }
     .mode-paper { background: rgba(59, 130, 246, 0.2); color: #93c5fd; }
     .mode-live { background: rgba(239, 68, 68, 0.25); color: var(--bad); }
+    .exec-controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .style-pill button { font-size: 0.82rem; padding: 6px 10px; white-space: nowrap; }
+    .style-pill button.on[data-style="AUTO"] { background: #b45309; border-color: #b45309; }
+    .guard-badges { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+    .guard-badge { font-size: 0.78rem; font-weight: 700; padding: 3px 10px; border-radius: 999px; background: rgba(148, 163, 184, 0.15); color: var(--muted); }
+    .guard-badge.ok { background: rgba(34, 197, 94, 0.18); color: var(--ok); }
+    .guard-badge.bad { background: rgba(239, 68, 68, 0.2); color: var(--bad); }
+    .guard-badge.warn { background: rgba(245, 158, 11, 0.2); color: #fbbf24; }
+    .pos-list { font-size: 0.84rem; color: var(--muted); margin: 6px 0; }
+    .pos-list div { padding: 2px 0; }
     .btn-danger { background: #b91c1c; border-color: #b91c1c; color: #fff; }
     .btn-danger:hover { background: #dc2626; }
     .btn-confirm { background: #15803d; border-color: #15803d; color: #fff; font-size: 0.95rem; padding: 10px 16px; }
@@ -343,16 +353,25 @@
 
     <section class="card" id="exec-card">
       <div class="exec-head">
-        <h2 style="margin:0;">Order Execution <span class="mode-badge mode-paper" id="mode-badge">PAPER</span></h2>
-        <button type="button" id="btn-mode">Switch to LIVE</button>
+        <h2 style="margin:0;">Order Execution <span class="mode-badge mode-paper" id="mode-badge">🟡 PAPER</span></h2>
+        <div class="exec-controls">
+          <div class="seg style-pill" id="seg-style">
+            <button type="button" data-style="AUTO">⚡ Auto-Fire (Hands-Free)</button>
+            <button type="button" data-style="CONFIRM">👆 1-Click Confirm</button>
+          </div>
+          <button type="button" id="btn-mode">Switch to LIVE</button>
+        </div>
+      </div>
+      <div class="guard-badges">
+        <span class="guard-badge ok" id="ops-guard" title="Every Kite order passes a sliding window of at most 5 orders per rolling second (Kite's cap is 10)">OPS Guard: &lt; 5/sec</span>
+        <span class="guard-badge" id="proxy-state" title="Kite only accepts orders from your whitelisted static IP">Static IP Proxy: —</span>
       </div>
       <div class="exec-meta">
-        <span>Live orders today <strong id="live-count">0/2</strong></span>
-        <span>Paper orders today <strong id="paper-count">0/2</strong></span>
+        <span>Live orders today <strong id="live-count">0/4</strong></span>
+        <span>Paper orders today <strong id="paper-count">0/4</strong></span>
         <span>Order window <strong id="order-window">09:15–15:15 IST</strong></span>
-        <span>Static IP proxy <strong id="proxy-state">—</strong></span>
       </div>
-      <p class="sub" id="exec-rule">PAPER: a confirmed level cross buys the ATM option at the best ask (limit ask + 1.5), then auto-exits on SL, target or 15:25 IST at bid − 0.5, net of ₹55/lot charges. LIVE: a cross only stages the order and you confirm it here.</p>
+      <p class="sub" id="exec-rule"></p>
 
       <div class="perf" id="perf">
         <div><span>Total trades</span><strong id="perf-total">0</strong></div>
@@ -386,6 +405,27 @@
           <button type="button" class="btn-confirm" id="btn-confirm">✅ Confirm & Place Live Order</button>
           <button type="button" id="btn-discard">✖ Discard</button>
         </div>
+      </div>
+
+      <div class="manual" id="auto-exit">
+        <div class="manual-head">
+          <span>Kite positions (NFO/BFO) · combined P&amp;L <strong id="pos-pnl">—</strong></span>
+          <span class="sub" id="pos-sync"></span>
+        </div>
+        <div class="pos-list" id="pos-list">Positions sync every 10s while LIVE.</div>
+        <div class="inputs inputs-sm">
+          <div>
+            <label for="input-pnl-target">Combined profit target (+₹)</label>
+            <input type="number" id="input-pnl-target" min="0" step="100" placeholder="Off" />
+          </div>
+          <div>
+            <label for="input-pnl-loss">Combined max loss (−₹)</label>
+            <input type="number" id="input-pnl-loss" min="0" step="100" placeholder="Off" />
+          </div>
+          <button type="button" id="btn-pnl-save">Save Auto-Exit</button>
+        </div>
+        <p class="sub" id="auto-exit-state">Auto-exit is off until you set an amount.</p>
+        <div class="actions" style="margin-top:4px;"><span class="sub" id="pnl-status"></span></div>
       </div>
 
       <div class="manual" id="manual">
@@ -578,8 +618,20 @@
       paperTrades: document.getElementById("paper-trades"),
       execStatus: document.getElementById("exec-status"),
       history: document.getElementById("history"),
+      segStyle: document.getElementById("seg-style"),
+      execRule: document.getElementById("exec-rule"),
+      opsGuard: document.getElementById("ops-guard"),
+      posPnl: document.getElementById("pos-pnl"),
+      posSync: document.getElementById("pos-sync"),
+      posList: document.getElementById("pos-list"),
+      inputPnlTarget: document.getElementById("input-pnl-target"),
+      inputPnlLoss: document.getElementById("input-pnl-loss"),
+      btnPnlSave: document.getElementById("btn-pnl-save"),
+      autoExitState: document.getElementById("auto-exit-state"),
+      pnlStatus: document.getElementById("pnl-status"),
     };
     let execInputsDirty = false;
+    let pnlInputsDirty = false;
 
     let lastShownPrice = { nifty: null, sensex: null };
     let inputsDirty = false;
@@ -710,11 +762,13 @@
 
     function historyLine(h) {
       const t = `<strong>${escapeHtml(h.timeIst || "")}</strong>`;
-      if (h.type === "MODE") return `<div>${t} · Mode switched to ${escapeHtml(h.mode)}</div>`;
+      if (h.type === "MODE") return `<div>${t} · Mode switched to ${escapeHtml(h.mode)}${h.executionStyle ? ` (${escapeHtml(h.executionStyle)})` : ""}</div>`;
+      if (h.type === "STYLE") return `<div>${t} · Execution style set to ${h.executionStyle === "AUTO" ? "⚡ Auto-Fire" : "👆 1-Click Confirm"}</div>`;
       if (h.type === "ERROR") return `<div>${t} · <span class="neg">${escapeHtml(h.mode)} order skipped: ${escapeHtml(h.error)}</span></div>`;
       const labels = {
         PAPER_FILLED: `📝 Paper filled @ ₹${fmt(h.fillPrice)}`,
-        LIVE_PLACED: `✅ Live placed · order ${escapeHtml(h.orderId)}`,
+        LIVE_PLACED: `${h.executionStyle === "AUTO" ? "🤖 Auto" : "✅ Live"} placed @ ₹${fmt(h.limitPrice)} · order ${escapeHtml(h.orderId)}`,
+        AUTO_SKIPPED: `<span class="neg">⏭️ Auto entry skipped: ${escapeHtml(h.error)}</span>`,
         LIVE_REJECTED: `<span class="neg">❌ Live failed: ${escapeHtml(h.error)}</span>`,
         DISCARDED: "✖ Discarded",
         EXPIRED: "⌛ Expired unconfirmed",
@@ -726,15 +780,25 @@
       const x = s.executor;
       if (!x) return;
       const live = x.mode === "LIVE";
-      els.modeBadge.textContent = x.mode;
+      const auto = x.executionStyle === "AUTO";
+      els.modeBadge.textContent = live ? "🔴 LIVE" : "🟡 PAPER";
       els.modeBadge.className = `mode-badge ${live ? "mode-live" : "mode-paper"}`;
       els.btnMode.textContent = live ? "Switch to PAPER" : "Switch to LIVE";
       els.btnMode.className = live ? "" : "btn-danger";
+      for (const b of els.segStyle.querySelectorAll("button")) b.classList.toggle("on", b.dataset.style === x.executionStyle);
       els.liveCount.textContent = `${x.ordersPlacedToday}/${x.maxOrdersPerDay}`;
       els.paperCount.textContent = `${x.paperOrdersToday}/${x.maxOrdersPerDay}`;
       els.orderWindow.textContent = `${x.orderWindowIst} IST${x.inOrderWindow ? " · open" : " · closed"}`;
-      els.proxyState.textContent = x.proxyConfigured ? "configured" : "not set";
-      els.proxyState.className = x.proxyConfigured ? "pos" : (live ? "neg" : "");
+      const ops = x.opsGuard || { limitPerSec: 5, lastSecond: 0 };
+      els.opsGuard.textContent = `OPS Guard: < ${ops.limitPerSec}/sec · ${ops.lastSecond} in last 1s`;
+      els.proxyState.textContent = `Static IP Proxy: ${x.proxyConfigured ? "ON" : "not set"}`;
+      els.proxyState.className = `guard-badge ${x.proxyConfigured ? "ok" : (live ? "bad" : "warn")}`;
+      els.execRule.textContent = !live
+        ? `PAPER: a level cross buys the ATM option at the best ask (limit ask + 1.5), then auto-exits on SL, target or 15:25 IST at bid − 0.5, net of ₹55/lot charges. In LIVE, ${auto ? "⚡ Auto-Fire places the order immediately" : "👆 1-Click Confirm stages it for you"}.`
+        : auto
+          ? "LIVE · ⚡ Auto-Fire: a level cross places a REAL MIS LIMIT buy at best ask + 3 immediately, with no confirmation. Daily cap and OPS guard apply."
+          : "LIVE · 👆 1-Click Confirm: a level cross only stages the order; nothing is sent until you confirm it here.";
+      renderPositions(x);
 
       const o = x.stagedOrder;
       const pending = live && o && o.status === "STAGED_AWAITING_CONFIRM";
@@ -757,6 +821,35 @@
       }
       els.history.innerHTML = x.history?.length ? x.history.map(historyLine).join("") : "<div>No orders yet today.</div>";
       renderPaper(x.paper);
+    }
+
+    function renderPositions(x) {
+      const p = x.positions;
+      const ae = p?.autoExit;
+      els.posPnl.textContent = p ? rupees(p.combinedPnl) : "—";
+      els.posPnl.className = p ? toneOf(p.combinedPnl) : "";
+      els.posSync.textContent = p?.syncError ? `Sync error: ${p.syncError}` : (p?.lastSyncIst ? `synced ${p.lastSyncIst}` : "");
+      const rows = (p?.positions || []).filter((r) => r.quantity !== 0);
+      els.posList.innerHTML = rows.length
+        ? rows.map((r) => `<div>${r.quantity > 0 ? "LONG" : "SHORT"} ${Math.abs(r.quantity)} × ${escapeHtml(r.tradingsymbol)} (${escapeHtml(r.exchange)} ${escapeHtml(r.product)}) · avg ₹${fmt(r.averagePrice)} · LTP ₹${fmt(r.ltp)} · <span class="${toneOf(r.pnl)}">${rupees(r.pnl)}</span></div>`).join("")
+        : (x.mode === "LIVE" ? "No open NFO/BFO positions." : "Positions sync every 10s while LIVE.");
+
+      if (!pnlInputsDirty && ![els.inputPnlTarget, els.inputPnlLoss].includes(document.activeElement)) {
+        els.inputPnlTarget.value = x.combinedTargetRupees ?? "";
+        els.inputPnlLoss.value = x.combinedMaxLossRupees ?? "";
+      }
+      const t = x.combinedTargetRupees;
+      const l = x.combinedMaxLossRupees;
+      let msg;
+      if (!t && !l) msg = "Auto-exit is off until you set an amount.";
+      else {
+        const range = `${t ? `target +₹${fmt(t, 0)}` : "no target"} · ${l ? `max loss −₹${fmt(l, 0)}` : "no max loss"}`;
+        if (ae?.exiting) msg = `⏳ Flattening all positions… (${range})`;
+        else if (ae?.latched) msg = `✅ Auto-exit fired today${ae.lastExit ? ` at ${ae.lastExit.atIst} (${rupees(ae.lastExit.pnlAtTrigger)})` : ""}. Change an amount to re-arm. (${range})`;
+        else if (ae?.armed) msg = `🟢 Armed: flattens every NFO/BFO position when combined P&L hits ${range}.`;
+        else msg = `⚪ Set (${range}) but not armed: needs LIVE + ⚡ Auto-Fire${x.autoExitOnTargetEnv ? " or LIVE (AUTO_EXIT_ON_TARGET is on)" : ""}.`;
+      }
+      els.autoExitState.textContent = msg;
     }
 
     function rupees(n) {
@@ -1137,10 +1230,12 @@
           return;
         }
         if (statusEl === els.actionStatus) inputsDirty = false;
+        else if (statusEl === els.pnlStatus) pnlInputsDirty = false;
         else execInputsDirty = false;
         render(data.status);
         statusEl.textContent = doneText;
         setTimeout(() => { statusEl.textContent = ""; }, 4000);
+        return true;
       } catch (err) {
         statusEl.textContent = `Network error: ${err.message}`;
       } finally {
@@ -1213,10 +1308,38 @@
     });
 
     els.btnMode.addEventListener("click", () => {
-      const goLive = latestStatus?.executor?.mode !== "LIVE";
-      if (goLive && !window.confirm("Switch to LIVE mode?\n\nLevel crosses will stage REAL Kite orders. Nothing is sent until you click \"Confirm & Place Live Order\". The server returns to PAPER on every restart.")) return;
+      const x = latestStatus?.executor;
+      const goLive = x?.mode !== "LIVE";
+      const msg = x?.executionStyle === "AUTO"
+        ? "Switch to LIVE with ⚡ AUTO-FIRE?\n\nLevel crosses will place REAL Kite MIS orders IMMEDIATELY, with no confirmation (up to your daily cap). Combined P&L auto-exit flattens all NFO/BFO positions if you set amounts. The server returns to PAPER on every restart."
+        : "Switch to LIVE mode?\n\nLevel crosses will stage REAL Kite orders. Nothing is sent until you click \"Confirm & Place Live Order\". The server returns to PAPER on every restart.";
+      if (goLive && !window.confirm(msg)) return;
       postAction("./orders/mode", goLive ? { mode: "LIVE", confirm: "LIVE" } : { mode: "PAPER" },
         els.btnMode, goLive ? "LIVE mode on" : "Back to PAPER", els.execStatus);
+    });
+
+    els.segStyle.addEventListener("click", (event) => {
+      const style = event.target.closest("button")?.dataset.style;
+      const x = latestStatus?.executor;
+      if (!style || !x || style === x.executionStyle) return;
+      if (style === "AUTO") {
+        const warn = x.mode === "LIVE"
+          ? "Switch to ⚡ AUTO-FIRE now?\n\nYou are LIVE: the next level cross places a REAL order immediately, with no confirmation."
+          : "Switch to ⚡ AUTO-FIRE?\n\nWhen you go LIVE, level crosses will place REAL orders immediately, with no confirmation.";
+        if (!window.confirm(warn)) return;
+      }
+      postAction("./orders/mode", style === "AUTO" ? { executionStyle: "AUTO", confirm: "AUTO" } : { executionStyle: "CONFIRM" },
+        event.target.closest("button"), style === "AUTO" ? "Auto-Fire on" : "1-Click Confirm on", els.execStatus);
+    });
+
+    els.inputPnlTarget.addEventListener("input", () => { pnlInputsDirty = true; });
+    els.inputPnlLoss.addEventListener("input", () => { pnlInputsDirty = true; });
+    els.btnPnlSave.addEventListener("click", () => {
+      const target = els.inputPnlTarget.value === "" ? null : Number(els.inputPnlTarget.value);
+      const loss = els.inputPnlLoss.value === "" ? null : Math.abs(Number(els.inputPnlLoss.value));
+      if ((target || loss) && !window.confirm(`Save combined auto-exit?\n\n${target ? `Profit target +₹${target}` : "No target"} · ${loss ? `Max loss −₹${loss}` : "No max loss"}\n\nWhen LIVE + Auto-Fire, crossing either flattens ALL open NFO/BFO positions on Kite (including ones placed outside this app).`)) return;
+      postAction("./orders/settings", { combinedTargetRupees: target, combinedMaxLossRupees: loss },
+        els.btnPnlSave, "Auto-exit saved", els.pnlStatus);
     });
 
     els.btnConfirm.addEventListener("click", () => {

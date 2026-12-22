@@ -319,7 +319,39 @@ function checkLevels(price, prev) {
 
 /* ---------- Ticker lifecycle ---------- */
 
+/* ---------- Extra tokens (open Kite positions) ---------- */
+
+const extraTokens = new Set();
+const tickListeners = new Set();
+
+// position-watcher keeps open NFO/BFO position tokens on the same socket for tick-level P&L.
+export function setExtraTokens(tokens) {
+  const next = new Set((tokens || []).map(Number).filter((t) => t > 0 && t !== NIFTY_TOKEN && t !== SENSEX_TOKEN));
+  const added = [...next].filter((t) => !extraTokens.has(t));
+  const removed = [...extraTokens].filter((t) => !next.has(t));
+  extraTokens.clear();
+  for (const t of next) extraTokens.add(t);
+  if (!ticker || !state.connected) return;
+  try {
+    if (added.length) {
+      ticker.subscribe(added);
+      ticker.setMode(ticker.modeLTP, added);
+    }
+    if (removed.length) ticker.unsubscribe(removed);
+  } catch (err) {
+    state.lastError = `Position token subscribe failed: ${err.message}`;
+  }
+}
+
+export function addTickListener(fn) {
+  tickListeners.add(fn);
+  return () => tickListeners.delete(fn);
+}
+
 function onTicks(ticks) {
+  for (const fn of tickListeners) {
+    try { fn(ticks); } catch (err) { console.warn(`Tick listener failed: ${err.message}`); }
+  }
   let updated = false;
   const nowIst = istClock().hms;
 
@@ -371,8 +403,9 @@ async function startTicker() {
       state.connected = true;
       state.status = "live";
       state.lastError = null;
-      ticker.subscribe(tokens);
-      ticker.setMode(ticker.modeLTP, tokens);
+      const all = [...tokens, ...extraTokens];
+      ticker.subscribe(all);
+      ticker.setMode(ticker.modeLTP, all);
       broadcast();
     });
     ticker.on("ticks", onTicks);

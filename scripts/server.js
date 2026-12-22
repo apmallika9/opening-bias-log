@@ -31,6 +31,7 @@ import {
   setExecutorSettings,
   setMode,
 } from "./order-executor.js";
+import { startPositionWatcher } from "./position-watcher.js";
 
 dotenv.config();
 
@@ -124,7 +125,7 @@ const WATCHER_ACTIONS = {
   "/ws-watcher/levels": (body) => setLevels(body),
   "/ws-watcher/levels/reset": () => resetLevels(),
   "/ws-watcher/enabled": (body) => setEnabled(body.enabled),
-  "/orders/mode": (body) => { setMode(body.mode, body.confirm); return getWatcherStatus(); },
+  "/orders/mode": (body) => { setMode(body.mode, body.confirm, body.executionStyle); return getWatcherStatus(); },
   "/orders/settings": (body) => { setExecutorSettings(body); return getWatcherStatus(); },
   "/orders/confirm": async (body) => { await confirmStagedOrder(body.id); return getWatcherStatus(); },
   "/orders/cancel": () => { cancelStagedOrder(); return getWatcherStatus(); },
@@ -231,4 +232,5 @@ const server = http.createServer(async (req, res) => {
 server.listen(PORT, () => {
   console.log(`opening-bias-log server listening on ${PORT}`);
   startWsWatcher();
+  startPositionWatcher();
 });

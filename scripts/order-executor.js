@@ -16,8 +16,17 @@ const HISTORY_LIMIT = 50;
 const STAGE_TTL_MS = 3 * 60 * 1000;
 const LIMIT_BUFFER_PCT = 1;
 const MAX_CONFIRM_DRIFT_PCT = 5;
-// Kite caps order placement at 10 per second; one second between orders keeps us far below it.
+// Kite caps order placement at 10 per second; one second between entries keeps us far below it.
 const MIN_ORDER_GAP_MS = 1000;
+// Every Kite order (entries and auto-exits) passes this sliding window: at most 5 per rolling second.
+const OPS_LIMIT = 5;
+const OPS_WINDOW_MS = 1000;
+const EXECUTION_STYLES = ["AUTO", "CONFIRM"];
+// AUTO entries pay up to the best ask + 3 so a fast-moving premium still fills.
+const AUTO_ASK_BUFFER = 3;
+// Skip an AUTO entry when the ask sits this far above LTP (thin book / bad print).
+const AUTO_MAX_SPREAD_PCT = 10;
+const MAX_PNL_THRESHOLD = 1000000;
 const ORDER_WINDOW_START_MINS = 9 * 60 + 15;
 const ORDER_WINDOW_END_MINS = 15 * 60 + 15;
 const SESSION_END_MINS = 15 * 60 + 30;
@@ -38,13 +47,20 @@ const PAPER_TRADES_IN_STATUS = 30;
 const listeners = new Set();
 let queue = Promise.resolve();
 let proxyFetchPromise = null;
+let afterLiveOrderHook = null;
+let positionStatusProvider = null;
 
 function defaultState() {
   return {
     mode: "PAPER",
+    // LIVE + AUTO places level-cross orders immediately; CONFIRM stages them for a click.
+    executionStyle: "AUTO",
+    // Combined Kite P&L auto-exit thresholds in rupees; null means off.
+    combinedTargetRupees: null,
+    combinedMaxLossRupees: null,
     dateIst: istDateString(),
     ordersPlacedToday: 0,
-    maxOrdersPerDay: 2,
+    maxOrdersPerDay: 4,
     defaultLots: 1,
     stopLossPct: 25,
     targetPct: 50,
@@ -63,8 +79,10 @@ function loadState() {
   } catch {
     saved = {};
   }
+  const merged = { ...defaultState(), ...saved };
+  if (!EXECUTION_STYLES.includes(merged.executionStyle)) merged.executionStyle = "AUTO";
   // Boot is always PAPER; LIVE only via the authenticated toggle.
-  return { ...defaultState(), ...saved, mode: "PAPER", stagedOrder: null };
+  return { ...merged, mode: "PAPER", stagedOrder: null };
 }
 
 let state = loadState();
@@ -324,18 +342,54 @@ async function orderFetch(url, options) {
   return (await proxyFetchPromise)(url, options);
 }
 
+/* ---------- OPS guard: at most OPS_LIMIT orders in any rolling OPS_WINDOW_MS ---------- */
+
+let recentOrderTimes = [];
+let opsChain = Promise.resolve();
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function pruneOrderTimes(now = Date.now()) {
+  recentOrderTimes = recentOrderTimes.filter((t) => now - t < OPS_WINDOW_MS);
+}
+
+// Callers queue here, so concurrent orders are released one slot at a time.
+export function enforceOpsLimit() {
+  const run = opsChain.then(async () => {
+    for (;;) {
+      const now = Date.now();
+      pruneOrderTimes(now);
+      if (recentOrderTimes.length < OPS_LIMIT) {
+        recentOrderTimes.push(now);
+        return;
+      }
+      await sleep(OPS_WINDOW_MS - (now - recentOrderTimes[0]) + 5);
+    }
+  });
+  opsChain = run.catch(() => {});
+  return run;
+}
+
+function opsGuardStatus() {
+  pruneOrderTimes();
+  return { limitPerSec: OPS_LIMIT, windowMs: OPS_WINDOW_MS, lastSecond: recentOrderTimes.length };
+}
+
 async function placeKiteOrder(session, order) {
   const body = new URLSearchParams({
     tradingsymbol: order.tradingsymbol,
-    exchange: "NFO",
+    exchange: order.exchange || "NFO",
     transaction_type: order.side === "SELL" ? "SELL" : "BUY",
     order_type: "LIMIT",
     quantity: String(order.quantity),
-    product: "MIS",
+    product: order.product || "MIS",
     validity: "DAY",
     price: String(order.limitPrice),
-    tag: ORDER_TAG,
+    tag: order.tag || ORDER_TAG,
   });
+  await enforceOpsLimit();
   const res = await orderFetch(KITE_ORDER_URL, {
     method: "POST",
     headers: { ...getKiteAuthHeaders(session), "Content-Type": "application/x-www-form-urlencoded" },
@@ -346,6 +400,12 @@ async function placeKiteOrder(session, order) {
     throw new Error(json?.message || `Order placement failed (${res.status})`);
   }
   return json.data.order_id;
+}
+
+// Used by position-watcher for exits: same OPS guard and static-IP transport as entries.
+export async function submitKiteOrder(order) {
+  const session = await getKiteSession();
+  return placeKiteOrder(session, order);
 }
 
 /* ---------- Contract selection & quotes ---------- */
@@ -697,8 +757,16 @@ export function getExecutorStatus() {
   const staged = state.stagedOrder && Date.now() > state.stagedOrder.expiresAtMs
     ? { ...state.stagedOrder, status: "EXPIRED" }
     : state.stagedOrder;
+  let positions = null;
+  try { positions = positionStatusProvider?.() ?? null; } catch { positions = null; }
   return {
     mode: state.mode,
+    executionStyle: state.executionStyle,
+    combinedTargetRupees: state.combinedTargetRupees,
+    combinedMaxLossRupees: state.combinedMaxLossRupees,
+    autoExitOnTargetEnv: process.env.AUTO_EXIT_ON_TARGET === "true",
+    opsGuard: opsGuardStatus(),
+    positions,
     dateIst: state.dateIst,
     ordersPlacedToday: state.ordersPlacedToday,
     paperOrdersToday: paperFillsToday(),
@@ -734,17 +802,74 @@ export function getExecutorStatus() {
   };
 }
 
-export function setMode(mode, confirm) {
-  const next = String(mode || "").toUpperCase();
-  if (next !== "PAPER" && next !== "LIVE") throw new Error("Mode must be PAPER or LIVE");
-  if (next === "LIVE" && confirm !== "LIVE") throw new Error("Switching to LIVE requires confirm: \"LIVE\"");
-  if (state.mode !== next) {
-    state.mode = next;
+const isBlank = (v) => v === undefined || v === null || v === "";
+
+// Mode and execution style are set independently; either may be omitted.
+export function setMode(mode, confirm, executionStyle) {
+  if (isBlank(mode) && isBlank(executionStyle)) throw new Error("Send mode and/or executionStyle");
+  let nextStyle = state.executionStyle;
+  if (!isBlank(executionStyle)) {
+    nextStyle = String(executionStyle).toUpperCase();
+    if (!EXECUTION_STYLES.includes(nextStyle)) throw new Error("executionStyle must be AUTO or CONFIRM");
+    if (nextStyle === "AUTO" && state.executionStyle !== "AUTO" && confirm !== "AUTO" && confirm !== "LIVE") {
+      throw new Error("Switching to Auto-Fire requires confirm: \"AUTO\"");
+    }
+  }
+  let nextMode = state.mode;
+  if (!isBlank(mode)) {
+    nextMode = String(mode).toUpperCase();
+    if (nextMode !== "PAPER" && nextMode !== "LIVE") throw new Error("Mode must be PAPER or LIVE");
+    if (nextMode === "LIVE" && state.mode !== "LIVE" && confirm !== "LIVE") {
+      throw new Error("Switching to LIVE requires confirm: \"LIVE\"");
+    }
+  }
+  const at = new Date().toISOString();
+  if (state.executionStyle !== nextStyle) {
+    state.executionStyle = nextStyle;
+    pushHistory({ type: "STYLE", executionStyle: nextStyle, timeIst: istTime(), at });
+  }
+  if (state.mode !== nextMode) {
+    state.mode = nextMode;
     state.stagedOrder = null;
-    pushHistory({ type: "MODE", mode: next, timeIst: istTime(), at: new Date().toISOString() });
+    pushHistory({ type: "MODE", mode: nextMode, executionStyle: state.executionStyle, timeIst: istTime(), at });
   }
   notify();
   return getExecutorStatus();
+}
+
+// Rupee threshold: blank / 0 / null turns it off.
+function rupeeSetting(value, current, label) {
+  if (value === undefined) return current;
+  if (value === null || value === "" || Number(value) === 0) return null;
+  const n = Math.round(Number(value));
+  if (!Number.isFinite(n) || n < 1 || n > MAX_PNL_THRESHOLD) throw new Error(`${label} must be ₹1–₹${MAX_PNL_THRESHOLD}, or blank for off`);
+  return n;
+}
+
+export function getExecutorConfig() {
+  rollDay();
+  return {
+    mode: state.mode,
+    executionStyle: state.executionStyle,
+    combinedTargetRupees: state.combinedTargetRupees,
+    combinedMaxLossRupees: state.combinedMaxLossRupees,
+  };
+}
+
+export function setAfterLiveOrderHook(fn) {
+  afterLiveOrderHook = fn;
+}
+
+export function setPositionStatusProvider(fn) {
+  positionStatusProvider = fn;
+}
+
+export function notifyExecutorListeners() {
+  emit();
+}
+
+function afterLiveOrder() {
+  try { afterLiveOrderHook?.(); } catch (err) { console.warn(`Position sync hook failed: ${err.message}`); }
 }
 
 function intSetting(value, current, min, max, label) {
@@ -774,8 +899,12 @@ function levelActionSetting(value, current, label) {
   return v;
 }
 
-export function setExecutorSettings({ maxOrdersPerDay, defaultLots, stopLossPct, targetPct, levelActions }) {
+export function setExecutorSettings({
+  maxOrdersPerDay, defaultLots, stopLossPct, targetPct, levelActions, combinedTargetRupees, combinedMaxLossRupees,
+}) {
   const next = {
+    combinedTargetRupees: rupeeSetting(combinedTargetRupees, state.combinedTargetRupees, "Combined profit target"),
+    combinedMaxLossRupees: rupeeSetting(combinedMaxLossRupees, state.combinedMaxLossRupees, "Combined max loss"),
     maxOrdersPerDay: intSetting(maxOrdersPerDay, state.maxOrdersPerDay, 1, HARD_MAX_ORDERS_PER_DAY, "Max orders per day"),
     defaultLots: intSetting(defaultLots, state.defaultLots, 1, HARD_MAX_LOTS, "Lots"),
     stopLossPct: intSetting(stopLossPct, state.stopLossPct, 5, 90, "Stop-loss %"),
@@ -811,7 +940,8 @@ export function closePaperTradeNow() {
   });
 }
 
-// Called by ws-watcher on a confirmed level cross. PAPER simulates a depth-based fill; LIVE only stages.
+// Called by ws-watcher on a confirmed level cross. PAPER simulates a depth-based fill;
+// LIVE + AUTO places the order immediately; LIVE + CONFIRM only stages it.
 export function onLevelCross({ side, level, spot }) {
   return serial(async () => {
     rollDay();
@@ -843,6 +973,11 @@ export function onLevelCross({ side, level, spot }) {
       return;
     }
 
+    if (state.executionStyle === "AUTO") {
+      await fireAutoLiveEntry(order, why);
+      return;
+    }
+
     const { book, ...liveOrder } = order;
     state.stagedOrder = { ...liveOrder, mode: "LIVE", status: "STAGED_AWAITING_CONFIRM", expiresAtMs: Date.now() + STAGE_TTL_MS };
     notify();
@@ -854,6 +989,49 @@ export function onLevelCross({ side, level, spot }) {
       `🔗 <a href="${esc(watchUrl())}">Review &amp; Confirm</a>`,
     ]);
   });
+}
+
+// LIVE + AUTO: MIS LIMIT buy at best ask + 3, sent at once through the OPS guard and static-IP proxy.
+// Runs inside serial(); daily limit and order window were checked by the caller.
+async function fireAutoLiveEntry(order, why) {
+  const { book, ...liveOrder } = order;
+  const at = () => new Date().toISOString();
+  const skip = async (reason) => {
+    pushHistory({ ...liveOrder, status: "AUTO_SKIPPED", error: reason, timeIst: istTime(), at: at() });
+    notify();
+    await telegram(["<b>⏭️ AUTO ENTRY SKIPPED</b>", why, orderLine(order), esc(reason)]);
+  };
+  const ask = Number(book?.bestAsk) || 0;
+  if (!(ask > 0)) return skip("No best ask in the order book; not firing blind");
+  const spreadPct = order.ltp > 0 ? ((ask - order.ltp) / order.ltp) * 100 : 0;
+  if (spreadPct > AUTO_MAX_SPREAD_PCT) {
+    return skip(`Ask ${fmtNum(ask)} is ${spreadPct.toFixed(1)}% above LTP ${fmtNum(order.ltp)}; book too thin`);
+  }
+  const gap = Date.now() - state.lastOrderAtMs;
+  if (gap < MIN_ORDER_GAP_MS) await sleep(MIN_ORDER_GAP_MS - gap);
+
+  const live = { ...liveOrder, side: "BUY", bestAsk: ask, limitPrice: roundUpToTick(ask + AUTO_ASK_BUFFER, order.tickSize) };
+  state.lastOrderAtMs = Date.now();
+  try {
+    const session = await getKiteSession();
+    const orderId = await placeKiteOrder(session, live);
+    state.ordersPlacedToday += 1;
+    pushHistory({ ...live, status: "LIVE_PLACED", executionStyle: "AUTO", orderId, timeIst: istTime(), at: at() });
+    notify();
+    afterLiveOrder();
+    console.log(`AUTO live entry placed: ${live.tradingsymbol} x${live.quantity} @ ${live.limitPrice} · order ${orderId}`);
+    await telegram([
+      `<b>🤖 AUTO LIVE ENTRY EXECUTED: ${esc(live.tradingsymbol)} @ ₹${fmtNum(live.limitPrice)} | Order ID #${esc(orderId)}</b>`,
+      why,
+      `${orderLine(live)} · MIS LIMIT ${fmtNum(live.limitPrice)} (ask ${fmtNum(ask)} + ${AUTO_ASK_BUFFER})`,
+      `Static IP proxy: ${proxyConfig() ? "on" : "off"} · Live orders today: ${state.ordersPlacedToday}/${state.maxOrdersPerDay}`,
+      `🔗 <a href="${esc(watchUrl())}">Live Watch</a>`,
+    ]);
+  } catch (err) {
+    pushHistory({ ...live, status: "LIVE_REJECTED", executionStyle: "AUTO", error: err.message, timeIst: istTime(), at: at() });
+    notify();
+    await telegram(["<b>❌ AUTO LIVE ENTRY FAILED</b>", why, orderLine(live), esc(err.message)]);
+  }
 }
 
 // Manual order from the dashboard. PAPER fills right away; LIVE only stages, same as a level cross.
@@ -953,6 +1131,7 @@ export function confirmStagedOrder(id) {
       state.ordersPlacedToday += 1;
       pushHistory({ ...order, status: "LIVE_PLACED", orderId, timeIst: istTime(), at: new Date().toISOString() });
       notify();
+      afterLiveOrder();
       await telegram([
         "<b>✅ LIVE ORDER PLACED</b>",
         `${orderLine(order)} · LIMIT ${fmtNum(order.limitPrice)} · MIS`,
