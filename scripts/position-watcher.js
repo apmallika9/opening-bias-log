@@ -6,12 +6,14 @@ import {
   setAfterLiveOrderHook,
   setPositionStatusProvider,
   submitKiteOrder,
+  subscribeExecutor,
 } from "./order-executor.js";
 import { addTickListener, setExtraTokens } from "./ws-watcher.js";
 
 const POSITIONS_URL = "https://api.kite.trade/portfolio/positions";
 const EXCHANGES = new Set(["NFO", "BFO"]);
 const SYNC_INTERVAL_MS = 10_000;
+const OFFHOURS_SYNC_MS = 60_000;
 const EXIT_SPACING_MS = 200;
 // Exit limits sit 3% through LTP so they fill like market orders without being MARKET orders.
 const EXIT_LIMIT_PCT = 3;
@@ -134,7 +136,7 @@ export function syncPositions() {
       for (const p of pstate.positions) {
         if (!ltps.has(p.instrumentToken) && p.lastPrice > 0) ltps.set(p.instrumentToken, p.lastPrice);
       }
-      setExtraTokens(openPositions().map((p) => p.instrumentToken));
+      setExtraTokens(inWindow(SYNC_START_MINS, SYNC_END_MINS) ? openPositions().map((p) => p.instrumentToken) : []);
       pstate.lastSyncAtMs = Date.now();
       pstate.lastSyncIst = istParts().hms;
       pstate.syncError = null;
@@ -292,12 +294,20 @@ function getPositionStatus() {
   };
 }
 
+let lastMode = null;
+
 function tick() {
   const { mode } = getExecutorConfig();
-  if (mode === "LIVE" && inWindow(SYNC_START_MINS, SYNC_END_MINS)) {
+  if (mode !== "LIVE") {
+    setExtraTokens([]);
+    return;
+  }
+  const inMarket = inWindow(SYNC_START_MINS, SYNC_END_MINS);
+  if (inMarket) {
     syncPositions();
   } else {
     setExtraTokens([]);
+    if (Date.now() - pstate.lastSyncAtMs >= OFFHOURS_SYNC_MS) syncPositions();
   }
 }
 
@@ -308,6 +318,11 @@ export function startPositionWatcher() {
   setAfterLiveOrderHook(() => {
     syncPositions();
     setTimeout(() => { syncPositions(); }, 2000);
+  });
+  subscribeExecutor(() => {
+    const { mode } = getExecutorConfig();
+    if (mode === "LIVE" && lastMode !== "LIVE") syncPositions();
+    lastMode = mode;
   });
   addTickListener(onTicks);
   setInterval(tick, SYNC_INTERVAL_MS);
