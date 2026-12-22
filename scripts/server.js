@@ -6,7 +6,13 @@ import { FEED_PATH, ROOT } from "./feed-store.js";
 import { runNightlyPrep } from "./nightly-prep.js";
 import { runPreOpenMovers } from "./preopen-movers.js";
 import { runPreOpenReview } from "./preopen-review.js";
-import { runUpdateFeed } from "./update-feed.js";
+import {
+  ALERT_WINDOW_LABEL,
+  isWithinAlertWindow,
+  istTimeLabel,
+  readIntradayHistory,
+  runUpdateFeed,
+} from "./update-feed.js";
 import {
   addSseClient,
   getWatcherStatus,
@@ -106,7 +112,9 @@ function runJob(name, job) {
 }
 
 const JOBS = {
-  "/trigger": () => runJob("update-feed", () => runUpdateFeed({ dryRun: false })),
+  "/trigger": ({ force }) => (!force && !isWithinAlertWindow()
+    ? Promise.resolve({ skipped: true, reason: `Outside ${ALERT_WINDOW_LABEL} alert window (${istTimeLabel()})` })
+    : runJob("update-feed", () => runUpdateFeed({ dryRun: false, force }))),
   "/nightly-prep": () => runJob("nightly-prep", () => runNightlyPrep({ dryRun: false })),
   "/preopen-movers": ({ force }) => runJob("preopen-movers", () => runPreOpenMovers({ dryRun: false, force })),
   "/preopen-review": ({ force }) => runJob("preopen-review", () => runPreOpenReview({ dryRun: false, force })),
@@ -179,6 +187,17 @@ const server = http.createServer(async (req, res) => {
     } catch (err) {
       send(res, 503, { ok: false, error: err.message });
     }
+    return;
+  }
+
+  if (req.method === "GET" && url.pathname === "/intraday-history") {
+    const date = url.searchParams.get("date");
+    if (date && !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      send(res, 400, { ok: false, error: "date must be YYYY-MM-DD" });
+      return;
+    }
+    const entries = await readIntradayHistory({ date });
+    send(res, 200, { ok: true, date: date || null, count: entries.length, entries });
     return;
   }
 

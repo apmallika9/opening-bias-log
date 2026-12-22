@@ -1,11 +1,12 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import dotenv from "dotenv";
 import { getKiteSession, istDateString } from "./kite-auth.js";
 import { contractsForExpiry, fetchQuotes, loadNfoInstruments, nearestExpiry, nearestFuture } from "./kite-data.js";
 import { fetchRssHeadlines } from "./rss.js";
-import { ROOT, commitFeedToGithub, readFeed, writeFeed } from "./feed-store.js";
+import { ROOT, commitFeedToGithub, getRepoFile, putRepoFile, readFeed, writeFeed } from "./feed-store.js";
 import {
   PAGE_URL,
   compactOi,
@@ -90,10 +91,12 @@ function istMinutes(date = new Date()) {
   return (hour % 24) * 60 + minute;
 }
 
+// The 5-minute cron (1,6,…,56 3-10 UTC) fires 08:31–16:26 IST; runs outside 09:00–15:50 exit early.
 const WINDOW_START_MINS = 9 * 60;
 const INTRADAY_START_MINS = 9 * 60 + 15;
 const POST_MARKET_START_MINS = 15 * 60 + 36;
-const WINDOW_END_MINS = 15 * 60 + 52;
+const WINDOW_END_MINS = 15 * 60 + 50;
+export const ALERT_WINDOW_LABEL = "09:00–15:50 IST";
 
 export function isWithinAlertWindow(now = new Date()) {
   const mins = istMinutes(now);
@@ -102,19 +105,20 @@ export function isWithinAlertWindow(now = new Date()) {
 
 function resolvePhase(now = new Date()) {
   const forced = String(process.env.ALERT_PHASE || "").toUpperCase();
-  if (["PRE_MARKET", "INTRADAY_15M", "POST_MARKET"].includes(forced)) {
+  if (forced === "INTRADAY_15M") return "INTRADAY_5M";
+  if (["PRE_MARKET", "INTRADAY_5M", "POST_MARKET"].includes(forced)) {
     return forced;
   }
   const mins = istMinutes(now);
   if (mins < INTRADAY_START_MINS) return "PRE_MARKET";
   if (mins >= POST_MARKET_START_MINS) return "POST_MARKET";
-  return "INTRADAY_15M";
+  return "INTRADAY_5M";
 }
 
 function phaseLabel(phase) {
   if (phase === "PRE_MARKET") return "Pre-Market Check";
   if (phase === "POST_MARKET") return "Post-Market EOD Wrap";
-  return "15-Min F&O Pulse";
+  return "5-Min F&O Pulse";
 }
 
 /* ---------- Option chain core ---------- */
@@ -363,7 +367,11 @@ function edgeSummary({ futures, heavyweights, straddle }) {
     ? `Basis ${futures.basisTrend}${futures.basisDelta !== null ? ` ${signed(futures.basisDelta, 1)}` : ""}`
     : "Basis n/a";
   const hw = heavyweights?.total ? `HW ${heavyweights.green}/${heavyweights.total}` : "HW n/a";
-  const strad = straddle ? `Straddle ${signedPct(straddle.changePct)}` : "Straddle n/a";
+  const strad = straddle
+    ? (straddle.changePct !== null && straddle.changePct !== undefined
+      ? `Straddle ${signedPct(straddle.changePct)}`
+      : `Straddle ₹${fmtNum(straddle.value, 1)}`)
+    : "Straddle n/a";
   let vwap = "VWAP n/a";
   if (futures?.aboveVwap !== null && futures?.aboveVwap !== undefined) {
     const depth = futures.depthRatio !== null ? ` · Depth ${fmtNum(futures.depthRatio)}x` : "";
@@ -414,10 +422,13 @@ function computeBias({ name, spot, maxPain, pcr, pcrDelta, unwinding, callWall, 
     edgeSummary: edgeSummary({ futures, heavyweights, straddle }),
   };
 
+  const slOffset = name === "BANKNIFTY" ? 200 : 80;
+
   if (side === "CE") {
     const strike = Math.floor(spot / strikeStep) * strikeStep;
     const t1 = nearR + strikeStep;
     const t2 = Math.max(callWall?.strike || 0, nearR + 2 * strikeStep);
+    const slLevel = nearR ? nearR - slOffset : nearS;
     return {
       ...base,
       label: "CE",
@@ -425,13 +436,14 @@ function computeBias({ name, spot, maxPain, pcr, pcrDelta, unwinding, callWall, 
       suggestedPremium: chain.get(strike)?.ceLtp ? round2(chain.get(strike).ceLtp) : null,
       entryTrigger: `5-min close above ${fmtStrike(nearR)}`,
       targetZone: `${fmtStrike(t1)}–${fmtStrike(t2)}`,
-      stopLoss: `Index 5-min close below ${fmtStrike(nearS)}`,
+      stopLoss: `Index 5-min close below ${fmtStrike(slLevel)}`,
     };
   }
   if (side === "PE") {
     const strike = Math.ceil(spot / strikeStep) * strikeStep;
     const t1 = nearS - strikeStep;
     const t2 = Math.min(putWall?.strike || Infinity, nearS - 2 * strikeStep);
+    const slLevel = nearS ? nearS + slOffset : nearR;
     return {
       ...base,
       label: "PE",
@@ -439,7 +451,7 @@ function computeBias({ name, spot, maxPain, pcr, pcrDelta, unwinding, callWall, 
       suggestedPremium: chain.get(strike)?.peLtp ? round2(chain.get(strike).peLtp) : null,
       entryTrigger: `5-min close below ${fmtStrike(nearS)}`,
       targetZone: `${fmtStrike(t1)}–${fmtStrike(t2)}`,
-      stopLoss: `Index 5-min close above ${fmtStrike(nearR)}`,
+      stopLoss: `Index 5-min close above ${fmtStrike(slLevel)}`,
     };
   }
   const ceBreakout = Math.floor(spot / strikeStep) * strikeStep;
@@ -455,7 +467,7 @@ function computeBias({ name, spot, maxPain, pcr, pcrDelta, unwinding, callWall, 
     targetZone: `Range ${fmtStrike(nearS)}–${fmtStrike(nearR)}`,
     stopLoss: "N/A (flat)",
     reason: pinning
-      ? `ATM straddle ${signedPct(straddle.changePct)} in 15m — sellers pinning / premium crush`
+      ? `ATM straddle ${signedPct(straddle.changePct)} in 5m — sellers pinning / premium crush`
       : `Only ${Math.max(bullCount, bearCount)}/4 groups aligned (need 3)`,
   };
 }
@@ -623,22 +635,29 @@ const BIAS_EMOJI = { CE: "🟢", PE: "🔴", NEUTRAL: "🟡" };
 
 const PHASE_HEADERS = {
   PRE_MARKET: "🌅 PRE-MARKET CHECK",
-  INTRADAY_15M: "📊 15-MIN F&O PULSE",
+  INTRADAY_5M: "📊 5-MIN F&O PULSE",
   POST_MARKET: "🏁 POST-MARKET EOD WRAP",
 };
 
 const PHASE_GUARDRAILS = {
   PRE_MARKET: "5-min rule: no entry until the first 5-min candle closes; respect your trap zones.",
-  INTRADAY_15M: "Don't chase into unbroken walls; act only on a 5-min close beyond the near zone.",
+  INTRADAY_5M: "Don't chase into unbroken walls; act only on a 5-min close beyond the near zone.",
   POST_MARKET: "Log today's observation, thesis & lessons before tomorrow's open.",
 };
 
 function basisLine(f) {
   if (!f) return "📈 Futures data unavailable";
-  let read = "baseline — 15m change from next run";
-  if (f.basisTrend === "expanding") read = `15m ${signed(f.basisDelta, 1)}, expanding → long buildup`;
-  else if (f.basisTrend === "compressing") read = `15m ${signed(f.basisDelta, 1)}, compressing → trap-rally risk`;
-  else if (f.basisTrend === "flat") read = "15m flat";
+  let read = "baseline — 5m change from next run";
+  if (f.basisTrend === "expanding") {
+    const label = f.aboveVwap === true
+      ? "expanding → long buildup"
+      : f.aboveVwap === false
+        ? "expanding → cash-led drop (futures lagging)"
+        : "expanding";
+    read = `5m ${signed(f.basisDelta, 1)}, ${label}`;
+  }
+  else if (f.basisTrend === "compressing") read = `5m ${signed(f.basisDelta, 1)}, compressing → trap-rally risk`;
+  else if (f.basisTrend === "flat") read = "5m flat";
   return `📈 Basis ${signed(f.basis, 1)} (${read})`;
 }
 
@@ -654,7 +673,7 @@ function vwapLine(f) {
 
 function straddleLine(s) {
   if (!s) return "🎚 ATM straddle unavailable";
-  const change = s.changePct !== null ? ` (15m ${signedPct(s.changePct)})` : "";
+  const change = s.changePct !== null ? ` (5m ${signedPct(s.changePct)})` : "";
   const pin = s.pinning ? " ⚠️ pinning" : "";
   const skew = s.ivSkew !== null ? ` · Skew ${signed(s.ivSkew, 1)} vol${s.ivSkew > 0 ? " (puts rich)" : s.ivSkew < 0 ? " (calls rich)" : ""}` : "";
   return `🎚 ATM ${fmtStrike(s.strike)} straddle ₹${fmtNum(s.value, 1)}${change}${pin}${skew}`;
@@ -664,7 +683,7 @@ function indexSnapshotBlock(title, d) {
   if (!d) return `<b>${title}</b>\nData unavailable`;
   return [
     `<b>${title}</b> ${fmtNum(d.spot)} · Exp ${esc(fmtExpiry(d.expiry))}`,
-    `Max Pain ${fmtStrike(d.maxPain)} (${signedPts(d.maxPainDistance)} pts) · PCR ${fmtNum(d.pcr)} (15m Δ ${signed(d.pcrDelta)})`,
+    `Max Pain ${fmtStrike(d.maxPain)} (${signedPts(d.maxPainDistance)} pts) · PCR ${fmtNum(d.pcr)} (5m Δ ${signed(d.pcrDelta)})`,
     `Near: R ${fmtStrike(d.nearCallWall?.strike)} · S ${fmtStrike(d.nearPutWall?.strike)}`,
     `Walls: R ${wallShort(d.callWall)} · S ${wallShort(d.putWall)}`,
     `OI: ${esc(d.unwinding?.note || "—")}`,
@@ -695,7 +714,7 @@ function giftCues(news) {
 
 function buildSnapshotHtml(feed) {
   const alert = feed.fnoAlert || {};
-  const phase = PHASE_HEADERS[alert.phase] ? alert.phase : "INTRADAY_15M";
+  const phase = PHASE_HEADERS[alert.phase] ? alert.phase : "INTRADAY_5M";
   const lines = [
     `<b>${esc(PHASE_HEADERS[phase])}</b>`,
     `${esc(alert.istTime || "")} · VIX <b>${fmtNum(alert.indiaVix)}</b>`,
@@ -761,6 +780,159 @@ export function buildTelegramMessages(feed) {
   return [buildSnapshotHtml(feed), buildBiasHtml(feed)];
 }
 
+/* ---------- 5-minute snapshot archive (intraday-history.json) ---------- */
+
+const HISTORY_FILE = "intraday-history.json";
+const HISTORY_PATH = path.join(ROOT, HISTORY_FILE);
+const HISTORY_BRANCH = process.env.INTRADAY_HISTORY_BRANCH || "intraday-history";
+const HISTORY_KEEP_DAYS = 7;
+
+function parseHistory(text) {
+  try {
+    const json = JSON.parse(text);
+    return Array.isArray(json?.entries) ? json.entries : [];
+  } catch {
+    return [];
+  }
+}
+
+function readLocalHistory() {
+  if (!fs.existsSync(HISTORY_PATH)) return [];
+  return parseHistory(fs.readFileSync(HISTORY_PATH, "utf8"));
+}
+
+// A redeploy wipes the local file, so restore it from the GitHub copy when it's missing.
+async function loadHistory() {
+  const local = readLocalHistory();
+  if (local.length || !process.env.GITHUB_TOKEN) return local;
+  try {
+    const remote = await getRepoFile(HISTORY_FILE, HISTORY_BRANCH);
+    if (!remote?.content) return local;
+    fs.writeFileSync(HISTORY_PATH, remote.content);
+    return parseHistory(remote.content);
+  } catch (err) {
+    console.warn(`Intraday history restore failed: ${err.message}`);
+    return local;
+  }
+}
+
+export async function readIntradayHistory({ date } = {}) {
+  const entries = await loadHistory();
+  return date ? entries.filter((e) => e.dateIst === date) : entries;
+}
+
+function keepLastTradingDays(entries, days) {
+  const keep = new Set([...new Set(entries.map((e) => e.dateIst))].sort().slice(-days));
+  return entries.filter((e) => keep.has(e.dateIst));
+}
+
+// One entry per line keeps the file diffable and well under the 1 MB Contents API read limit.
+function serializeHistory(entries) {
+  return `{"updatedAt":${JSON.stringify(new Date().toISOString())},"entries":[\n${entries.map((e) => JSON.stringify(e)).join(",\n")}\n]}\n`;
+}
+
+async function appendIntradayHistory(record) {
+  const entries = keepLastTradingDays([...(await loadHistory()), record], HISTORY_KEEP_DAYS);
+  const content = serializeHistory(entries);
+  fs.writeFileSync(HISTORY_PATH, content);
+  let github = null;
+  if (process.env.GITHUB_ACTIONS !== "true") {
+    try {
+      const put = await putRepoFile(HISTORY_FILE, content, `chore: intraday snapshot ${record.timestampIst}`, HISTORY_BRANCH);
+      github = put?.skipped ? put : { ok: true, branch: HISTORY_BRANCH };
+    } catch (err) {
+      github = { error: err.message };
+      console.warn(`Intraday history sync failed: ${err.message}`);
+    }
+  }
+  return { entries: entries.length, github };
+}
+
+function indexRecord(d) {
+  if (!d) return null;
+  const f = d.futures || {};
+  const s = d.straddle || {};
+  const b = d.bias || {};
+  return {
+    spot: d.spot ?? null,
+    expiry: d.expiry ?? null,
+    maxPain: d.maxPain ?? null,
+    pcr: d.pcr ?? null,
+    pcrDelta: d.pcrDelta ?? null,
+    nearR: d.nearCallWall?.strike ?? null,
+    nearS: d.nearPutWall?.strike ?? null,
+    callWall: d.callWall?.strike ?? null,
+    putWall: d.putWall?.strike ?? null,
+    bias: b.side ?? null,
+    score: b.score ?? null,
+    groups: b.groups ?? null,
+    suggestedStrike: b.suggestedStrike ?? null,
+    edges: {
+      basis: f.basis ?? null,
+      basisDelta: f.basisDelta ?? null,
+      basisTrend: f.basisTrend ?? null,
+      futPrice: f.price ?? null,
+      vwap: f.vwap ?? null,
+      aboveVwap: f.aboveVwap ?? null,
+      depthRatio: f.depthRatio ?? null,
+      straddle: s.value ?? null,
+      straddleChangePct: s.changePct ?? null,
+      pinning: Boolean(s.pinning),
+    },
+  };
+}
+
+/* ---------- Intraday Telegram gate: alert only on clear CE / PE activity ---------- */
+
+const GATE_PATH = path.join(os.tmpdir(), "telegram-gate-state.json");
+const GATE_COOLDOWN_MS = 15 * 60 * 1000;
+const GATE_INDICES = ["nifty", "banknifty"];
+
+function readGate(today) {
+  try {
+    const saved = JSON.parse(fs.readFileSync(GATE_PATH, "utf8"));
+    if (saved?.dateIst === today) return saved;
+  } catch {
+    /* missing or unreadable: start fresh for the day */
+  }
+  return {
+    dateIst: today,
+    nifty: { lastBias: null, lastSentAtMs: 0 },
+    banknifty: { lastBias: null, lastSentAtMs: 0 },
+  };
+}
+
+function writeGate(gate) {
+  try {
+    fs.writeFileSync(GATE_PATH, JSON.stringify(gate, null, 2));
+  } catch (err) {
+    console.warn(`Telegram gate state save failed: ${err.message}`);
+  }
+}
+
+// lastBias is the bias at the last alert, so NEUTRAL flicker inside a trend doesn't re-alert;
+// a CE/PE trend re-alerts after the cooldown, and any change of side alerts immediately.
+function evaluateGate(alert, gate, nowMs) {
+  const reasons = [];
+  let directional = false;
+  for (const key of GATE_INDICES) {
+    const side = alert?.[key]?.bias?.side;
+    if (side !== "CE" && side !== "PE") continue;
+    directional = true;
+    const prev = gate[key] || {};
+    if (side !== prev.lastBias) reasons.push(`${key.toUpperCase()} ${prev.lastBias || "NEUTRAL"} → ${side}`);
+    else if (nowMs - (prev.lastSentAtMs || 0) >= GATE_COOLDOWN_MS) reasons.push(`${key.toUpperCase()} ${side} still active (15m refresh)`);
+  }
+  if (reasons.length) return { send: true, reason: reasons.join("; ") };
+  return { send: false, reason: directional ? "COOLDOWN" : "NEUTRAL" };
+}
+
+function markGateSent(gate, alert, nowMs) {
+  for (const key of GATE_INDICES) {
+    gate[key] = { lastBias: alert?.[key]?.bias?.side || "NEUTRAL", lastSentAtMs: nowMs };
+  }
+}
+
 /* ---------- Feed assembly ---------- */
 
 function stripInternal(alert) {
@@ -775,6 +947,7 @@ function stripInternal(alert) {
 
 export async function runUpdateFeed(options = {}) {
   const dryRun = Boolean(options.dryRun);
+  const force = Boolean(options.force);
   const existing = readFeed();
   const news = await fetchNews();
   const events = loadEvents();
@@ -820,12 +993,58 @@ export async function runUpdateFeed(options = {}) {
   };
 
   const freshFno = Boolean(!fnoError && output.fnoAlert?.nifty);
-  if (!dryRun && freshFno) {
+  const phase = freshFno ? output.fnoAlert.phase : resolvePhase();
+  let telegramSent = false;
+  let skipReason = null;
+  if (!freshFno) {
+    skipReason = fnoError ? `FNO_ERROR: ${fnoError.message}` : "NO_FNO_DATA";
+  } else {
+    const nowMs = Date.now();
+    const gate = readGate(istDateString());
+    const decision = phase === "INTRADAY_5M" && !force
+      ? evaluateGate(output.fnoAlert, gate, nowMs)
+      : { send: true, reason: force ? "FORCED" : phase };
+    result.telegramGate = decision;
+    if (dryRun) {
+      skipReason = "DRY_RUN";
+    } else if (!decision.send) {
+      skipReason = decision.reason;
+      result.telegram = { skipped: true, reason: decision.reason };
+      console.log(`[TELEGRAM SKIPPED: NEUTRAL / COOLDOWN — saved to intraday-history.json] reason=${decision.reason}`);
+    } else {
+      try {
+        result.telegram = await sendTelegramMessages(buildTelegramMessages(output));
+        telegramSent = true;
+        markGateSent(gate, output.fnoAlert, nowMs);
+        writeGate(gate);
+      } catch (err) {
+        result.telegram = { error: err.message };
+        skipReason = `TELEGRAM_ERROR: ${err.message}`;
+        console.warn(`Telegram alert failed: ${err.message}`);
+      }
+    }
+  }
+
+  if (!dryRun) {
+    const alert = freshFno ? output.fnoAlert : null;
     try {
-      result.telegram = await sendTelegramMessages(buildTelegramMessages(output));
+      result.history = await appendIntradayHistory({
+        timestampIst: istTimeLabel(),
+        dateIst: istDateString(),
+        at: output.updatedAt,
+        phase,
+        vix: alert?.indiaVix ?? null,
+        heavyweights: alert?.heavyweights?.total
+          ? { green: alert.heavyweights.green, total: alert.heavyweights.total }
+          : null,
+        nifty: indexRecord(alert?.nifty),
+        banknifty: indexRecord(alert?.banknifty),
+        telegramSent,
+        skipReason,
+      });
     } catch (err) {
-      result.telegram = { error: err.message };
-      console.warn(`Telegram alert failed: ${err.message}`);
+      result.history = { error: err.message };
+      console.warn(`Intraday history save failed: ${err.message}`);
     }
   }
 
@@ -846,10 +1065,10 @@ if (isDirectRun) {
   const dryRun = process.argv.includes("--dry-run");
   const force = process.argv.includes("--force");
   if (!dryRun && !force && !isWithinAlertWindow()) {
-    console.log(`Outside 09:00–15:52 IST alert window (${istTimeLabel()}); skipping. Use --force to run anyway.`);
+    console.log(`Outside ${ALERT_WINDOW_LABEL} alert window (${istTimeLabel()}); skipping. Use --force to run anyway.`);
     process.exit(0);
   }
-  runUpdateFeed({ dryRun })
+  runUpdateFeed({ dryRun, force })
     .then(({ feed, result }) => {
       if (dryRun && result.fno) {
         buildTelegramMessages(feed).forEach((msg, idx) => {

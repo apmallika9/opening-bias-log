@@ -891,7 +891,7 @@
       const s = data.straddle;
       const rows = [];
       if (f) {
-        const basisChange = isNum(f.basisDelta) ? `15m ${signedDelta(f.basisDelta)}, ${f.basisTrend}` : "baseline";
+        const basisChange = isNum(f.basisDelta) ? `5m ${signedDelta(f.basisDelta)}, ${f.basisTrend}` : "baseline";
         rows.push(`Fut Basis: <strong>${signedDelta(f.basis)}</strong> (${escapeHtml(basisChange)})`);
         const vwap = f.vwap > 0
           ? ` vs VWAP ${formatNum(f.vwap, 1)}<strong>${f.aboveVwap ? " ▲" : " ▼"}</strong>`
@@ -903,7 +903,7 @@
       if (s) {
         const pin = s.pinning ? " ⚠️ pinning" : "";
         const skew = isNum(s.ivSkew) ? ` · IV skew <strong>${signedDelta(s.ivSkew)}</strong>` : "";
-        rows.push(`ATM ${escapeHtml(String(s.strike))} straddle: <strong>₹${formatNum(s.value, 1)}</strong> (15m ${signedPctLabel(s.changePct)})${pin}${skew}`);
+        rows.push(`ATM ${escapeHtml(String(s.strike))} straddle: <strong>₹${formatNum(s.value, 1)}</strong> (5m ${signedPctLabel(s.changePct)})${pin}${skew}`);
       }
       return rows.map((row) => `<div class="fno-metric">${row}</div>`).join("");
     }
@@ -918,7 +918,7 @@
           <h3>${title} · Exp ${escapeHtml(data.expiry || "—")}</h3>
           ${renderBiasBadge(data.bias)}
           <div class="fno-metric">Spot: <strong>${formatNum(data.spot)}</strong> · Max Pain: <strong>${escapeHtml(String(data.maxPain ?? "—"))}</strong> (${signedInt(data.maxPainDistance)} pts)</div>
-          <div class="fno-metric">PCR: <strong>${formatNum(data.pcr)}</strong> · 15m Δ: <strong>${signedDelta(data.pcrDelta)}</strong></div>
+          <div class="fno-metric">PCR: <strong>${formatNum(data.pcr)}</strong> · 5m Δ: <strong>${signedDelta(data.pcrDelta)}</strong></div>
           <div class="fno-metric">Near: <strong>R ${escapeHtml(String(data.nearCallWall?.strike ?? "—"))} · S ${escapeHtml(String(data.nearPutWall?.strike ?? "—"))}</strong></div>
           <div class="fno-metric">Call Wall (Resistance): <strong>${escapeHtml(wallLabel(data.callWall))}</strong></div>
           <div class="fno-metric">Put Wall (Support): <strong>${escapeHtml(wallLabel(data.putWall))}</strong></div>
@@ -1022,7 +1022,7 @@
           ${sub ? `<div class="fnob-kpi-sub">${sub}</div>` : ""}
         </div>`;
       const kpis = [
-        kpi("PCR", formatNum(data.pcr), `15m Δ <span class="${toneClass(data.pcrDelta)}">${signedDelta(data.pcrDelta)}</span>`),
+        kpi("PCR", formatNum(data.pcr), `5m Δ <span class="${toneClass(data.pcrDelta)}">${signedDelta(data.pcrDelta)}</span>`),
         kpi("Max Pain", escapeHtml(String(data.maxPain ?? "—")), `${signedInt(data.maxPainDistance)} pts from spot`, toneClass(data.maxPainDistance)),
         kpi("Near Walls", `R ${escapeHtml(String(data.nearCallWall?.strike ?? "—"))} · S ${escapeHtml(String(data.nearPutWall?.strike ?? "—"))}`, "nearest heavy OI"),
         kpi("Outer Walls", `R ${escapeHtml(String(data.callWall?.strike ?? "—"))} · S ${escapeHtml(String(data.putWall?.strike ?? "—"))}`,
@@ -1040,7 +1040,7 @@
       }
       const s = data.straddle;
       if (s) {
-        pills.push(pill("Straddle", `₹${formatNum(s.value, 1)} (15m ${signedPctLabel(s.changePct)})${s.pinning ? " ⚠️ pinning" : ""}`,
+        pills.push(pill("Straddle", `₹${formatNum(s.value, 1)} (5m ${signedPctLabel(s.changePct)})${s.pinning ? " ⚠️ pinning" : ""}`,
           s.pinning ? "fnob-neg" : toneClass(s.changePct)));
         if (isNum(s.ivSkew)) pills.push(pill("IV skew", signedDelta(s.ivSkew)));
       }
@@ -1104,11 +1104,7 @@
 
     const FNO_CRON_SLOTS = (() => {
       const slots = [];
-      for (let h = 9; h <= 15; h += 1) {
-        for (const m of [2, 17, 32, 47]) {
-          slots.push(h * 60 + m);
-        }
-      }
+      for (let mins = 9 * 60 + 1; mins <= 15 * 60 + 46; mins += 5) slots.push(mins);
       return slots;
     })();
     const NIGHTLY_CRON_SLOTS = [21 * 60 + 2];
@@ -1126,7 +1122,7 @@
       const lastPreOpen = preOpenAt ? fmtIstShort(new Date(preOpenAt)) : "Not run yet";
       const nextPreOpen = fmtIstShort(nextCronDate(PREOPEN_CRON_SLOTS));
       els.cronSchedule.innerHTML =
-        `⏱ <strong>15-Min F&amp;O:</strong> Last ${escapeHtml(lastFno)} · Next <strong>${escapeHtml(nextFno)}</strong> &nbsp;|&nbsp; `
+        `⏱ <strong>5-Min F&amp;O:</strong> Last ${escapeHtml(lastFno)} · Next <strong>${escapeHtml(nextFno)}</strong> &nbsp;|&nbsp; `
         + `🌅 <strong>Pre-Open:</strong> Last ${escapeHtml(lastPreOpen)} · Next <strong>${escapeHtml(nextPreOpen)}</strong> &nbsp;|&nbsp; `
         + `🌙 <strong>Nightly Prep:</strong> Last ${escapeHtml(lastNightly)} · Next <strong>${escapeHtml(nextNightly)}</strong>`;
     }
@@ -1610,7 +1606,7 @@
 
     els.btnTriggerLive.addEventListener("click", () => runProtectedEndpoint({
       button: els.btnTriggerLive,
-      pathname: "/trigger",
+      pathname: "/trigger?force=1",
       pendingText: "Pulling live Kite F&O + sending Telegram...",
       onSuccess: (r) => (r.fno
         ? "Live F&O refreshed + Telegram sent"

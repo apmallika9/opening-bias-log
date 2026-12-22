@@ -1,10 +1,11 @@
 import dotenv from "dotenv";
-import { isWithinAlertWindow, istTimeLabel } from "./update-feed.js";
+import { ALERT_WINDOW_LABEL, isWithinAlertWindow, istTimeLabel } from "./update-feed.js";
 
 dotenv.config();
 
-if (!process.argv.includes("--force") && !isWithinAlertWindow()) {
-  console.log(`Outside 09:00–15:52 IST alert window (${istTimeLabel()}); skipping. Use --force to run anyway.`);
+const force = process.argv.includes("--force");
+if (!force && !isWithinAlertWindow()) {
+  console.log(`Outside ${ALERT_WINDOW_LABEL} alert window (${istTimeLabel()}); skipping. Use --force to run anyway.`);
   process.exit(0);
 }
 
@@ -17,7 +18,7 @@ if (!baseUrl || !secret) {
   process.exit(1);
 }
 
-const res = await fetch(`${baseUrl.replace(/\/+$/, "")}/trigger`, {
+const res = await fetch(`${baseUrl.replace(/\/+$/, "")}/trigger${force ? "?force=1" : ""}`, {
   method: "POST",
   headers: { "x-trigger-secret": secret },
 });
