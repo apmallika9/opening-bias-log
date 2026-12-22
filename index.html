@@ -353,6 +353,12 @@
     .oi-short-covering { background: rgba(56, 189, 248, 0.16); color: #38bdf8; }
     .oi-short-buildup { background: rgba(239, 68, 68, 0.18); color: #f87171; }
     .oi-long-unwinding { background: rgba(245, 158, 11, 0.18); color: var(--warn); }
+    .watch-ce { background: rgba(34, 197, 94, 0.16); color: var(--ok); }
+    .watch-pe { background: rgba(239, 68, 68, 0.18); color: #f87171; }
+    .preopen-result { margin: 3px 0 0 18px; font-size: 0.85rem; color: var(--muted); }
+    .outcome-continued { background: rgba(34, 197, 94, 0.16); color: var(--ok); }
+    .outcome-reversed { background: rgba(239, 68, 68, 0.18); color: #f87171; }
+    .outcome-flat { background: rgba(255, 255, 255, 0.08); color: var(--muted); }
     .fno-tools {
       display: flex;
       flex-wrap: wrap;
@@ -1150,7 +1156,7 @@
       if (feed?.fnoAlert?.preOpenReview?.istTime) stamps.push(`Review: ${feed.fnoAlert.preOpenReview.istTime}`);
       els.moversStatus.textContent = stamps.length ? stamps.join(" · ") : "Waiting for 9:11 AM / 9:02 PM data";
 
-      const renderPreOpenRows = (rows) => (rows && rows.length
+      const renderPreOpenRows = (rows, side) => (rows && rows.length
         ? rows.map((r, i) => {
           const price = isNum(r.price ?? r.last) ? ` · ₹${formatNum(r.price ?? r.last, 1)}` : "";
           const gap = isNum(r.gapPct ?? r.changePct)
@@ -1160,20 +1166,31 @@
           const imb = isNum(r.imbalanceRatio) ? ` · ${escapeHtml(r.imbalanceLabel || "Ratio")} ${Number(r.imbalanceRatio).toFixed(1)}x` : "";
           const strength = r.strengthTag ? oiBadgeHtml(r.strengthTag) : "";
           const prior = oiBadgeHtml(r.priorBuildup || r.buildup);
-          return `<div class="fno-metric">${i + 1}. <strong>${escapeHtml(r.symbol)}</strong>${gap}${price}${val}${imb}${strength}${prior}</div>`;
+          const dir = r.suggestedDirection || (side === "gainer" ? "CE 🟢" : "PE 🔴");
+          const watch = `<span class="oi-badge ${side === "gainer" ? "watch-ce" : "watch-pe"}">Watch ${escapeHtml(dir)}</span>`;
+          const result = isNum(r.closePrice) && r.outcome
+            ? `<div class="preopen-result">9:11 AM Open ₹${formatNum(r.preOpenPrice ?? r.price, 1)} → 3:30 PM Close ₹${formatNum(r.closePrice, 1)}`
+              + `<span class="oi-badge outcome-${escapeHtml(String(r.outcomeCode || "flat").toLowerCase())}">${escapeHtml(r.outcome)}</span></div>`
+            : "";
+          return `<div class="fno-metric">${i + 1}. <strong>${escapeHtml(r.symbol)}</strong>${gap}${price}${val}${imb}${strength}${watch}${prior}${result}</div>`;
         }).join("")
         : '<div class="fno-metric">Populates at 9:11 AM IST after NSE pre-open settles</div>');
+      const sc = preOpen?.scorecard;
+      const scorecardLine = sc
+        ? `<div class="sub" style="margin-bottom:6px;">📋 Scorecard (${escapeHtml(preOpen.gradedAtIst || "")}): <strong>${sc.continued}/${sc.graded}</strong> continued · ${sc.reversed} reversed · ${sc.flat} flat</div>`
+        : "";
 
       const preOpenHtml = `
         <div class="movers-section-title">9:11 AM Pre-Open F&amp;O Movers</div>
+        ${scorecardLine}
         <div class="fno-grid" style="margin-top:0;">
           <div class="fno-index">
             <h3>📈 Pre-Open Top 5 Gainers</h3>
-            ${renderPreOpenRows(preOpen?.gainers)}
+            ${renderPreOpenRows(preOpen?.gainers, "gainer")}
           </div>
           <div class="fno-index">
             <h3>📉 Pre-Open Top 5 Losers</h3>
-            ${renderPreOpenRows(preOpen?.losers)}
+            ${renderPreOpenRows(preOpen?.losers, "loser")}
           </div>
         </div>
       `;

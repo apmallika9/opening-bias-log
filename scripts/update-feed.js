@@ -13,6 +13,7 @@ import {
   nearestFuture,
 } from "./kite-data.js";
 import { fetchRssHeadlines } from "./rss.js";
+import { quoteDate } from "./preopen-movers.js";
 import { ROOT, commitFeedToGithub, getRepoFile, putRepoFile, readFeed, writeFeed } from "./feed-store.js";
 import {
   PAGE_URL,
@@ -789,6 +790,9 @@ function buildSnapshotHtml(feed) {
     const cues = giftCues(feed.news);
     if (cues) lines.push("🌐 <b>Cues</b>", cues, "");
   }
+  if (phase === "POST_MARKET" && alert.preOpenMovers?.scorecard) {
+    lines.push(...preOpenScorecardLines(alert.preOpenMovers), "");
+  }
   lines.push(`🛡 <b>Guardrail:</b> ${esc(PHASE_GUARDRAILS[phase])}`);
   return lines.join("\n");
 }
@@ -980,6 +984,73 @@ function markGateSent(gate, alert, nowMs) {
   }
 }
 
+/* ---------- 9:11 pre-open picks graded against the close (POST_MARKET) ---------- */
+
+const PREOPEN_MOVE_PCT = 0.5;
+const PREOPEN_MIN_FRESH_SHARE = 0.5;
+
+function preOpenDate(movers) {
+  return movers?.dateIst || movers?.date || null;
+}
+
+function gradePreOpenPick(pick, side, quote) {
+  const preOpenPrice = Number(pick.preOpenPrice ?? pick.price);
+  const closePrice = Number(quote?.last_price);
+  if (!(preOpenPrice > 0) || !(closePrice > 0)) {
+    return { ...pick, closePrice: null, postOpenMovePct: null, outcome: "No close quote", outcomeCode: "SKIPPED" };
+  }
+  const postOpenMovePct = +(((closePrice - preOpenPrice) / preOpenPrice) * 100).toFixed(2);
+  const move = signedPct(postOpenMovePct);
+  const up = postOpenMovePct >= PREOPEN_MOVE_PCT;
+  const down = postOpenMovePct <= -PREOPEN_MOVE_PCT;
+  let outcomeCode = "FLAT";
+  if (side === "gainer") outcomeCode = up ? "CONTINUED" : down ? "REVERSED" : "FLAT";
+  else outcomeCode = down ? "CONTINUED" : up ? "REVERSED" : "FLAT";
+  let outcome = `➖ Flat (${move})`;
+  if (outcomeCode === "CONTINUED") outcome = `✅ Continued (${move})`;
+  else if (outcomeCode === "REVERSED") outcome = side === "gainer" ? `❌ Reversed / Trap (${move})` : `❌ Bounced / Squeeze (${move})`;
+  return { ...pick, closePrice: round2(closePrice), postOpenMovePct, outcome, outcomeCode };
+}
+
+async function gradePreOpenMovers(movers) {
+  const picks = [...(movers.gainers || []), ...(movers.losers || [])];
+  if (!picks.length) return movers;
+  const session = await getKiteSession();
+  const quotes = await fetchQuotes(session, picks.map((p) => `NSE:${p.symbol}`));
+  const today = istDateString();
+  const fresh = picks.filter((p) => quoteDate(quotes[`NSE:${p.symbol}`]) === today).length / picks.length;
+  if (fresh < PREOPEN_MIN_FRESH_SHARE) {
+    console.warn("Pre-open scorecard skipped: close quotes are not from today's session");
+    return movers;
+  }
+  const gainers = (movers.gainers || []).map((p) => gradePreOpenPick(p, "gainer", quotes[`NSE:${p.symbol}`]));
+  const losers = (movers.losers || []).map((p) => gradePreOpenPick(p, "loser", quotes[`NSE:${p.symbol}`]));
+  const graded = [...gainers, ...losers].filter((r) => r.outcomeCode !== "SKIPPED");
+  const count = (code) => graded.filter((r) => r.outcomeCode === code).length;
+  return {
+    ...movers,
+    gainers,
+    losers,
+    gradedAt: new Date().toISOString(),
+    gradedAtIst: istTimeLabel(),
+    scorecard: { graded: graded.length, continued: count("CONTINUED"), reversed: count("REVERSED"), flat: count("FLAT") },
+  };
+}
+
+function preOpenScorecardLines(movers) {
+  const s = movers.scorecard;
+  const line = (r, i) => (r.outcomeCode === "SKIPPED"
+    ? `${i + 1}. <b>${esc(r.symbol)}</b> · no close quote`
+    : `${i + 1}. <b>${esc(r.symbol)}</b> ₹${fmtNum(r.preOpenPrice ?? r.price, 1)} → ₹${fmtNum(r.closePrice, 1)} · ${esc(r.outcome)}`);
+  return [
+    `📋 <b>9:11 AM PRE-OPEN SCORECARD</b> · ${s.continued}/${s.graded} continued · ${s.reversed} reversed · ${s.flat} flat`,
+    "📈 <b>Gainers · CE 🟢</b>",
+    ...(movers.gainers?.length ? movers.gainers.map(line) : ["—"]),
+    "📉 <b>Losers · PE 🔴</b>",
+    ...(movers.losers?.length ? movers.losers.map(line) : ["—"]),
+  ];
+}
+
 /* ---------- Feed assembly ---------- */
 
 function stripInternal(alert) {
@@ -1009,14 +1080,26 @@ export async function runUpdateFeed(options = {}) {
     console.warn(`F&O snapshot skipped: ${err.message}`);
   }
 
-  // Keep today's pre-open movers (9:11 AM cron); drop yesterday's so they never display as current.
-  const keepPreOpen = existing.fnoAlert?.preOpenMovers?.date === istDateString()
+  // Keep today's pre-open movers (9:11 AM cron) and 3:40 PM review all day; drop yesterday's so they
+  // never display as current. Post-market runs grade the 9:11 picks against the close.
+  const today = istDateString();
+  let keepPreOpen = preOpenDate(existing.fnoAlert?.preOpenMovers) === today
     ? existing.fnoAlert.preOpenMovers
     : null;
+  if (keepPreOpen && resolvePhase() === "POST_MARKET") {
+    try {
+      keepPreOpen = await gradePreOpenMovers(keepPreOpen);
+    } catch (err) {
+      console.warn(`Pre-open scorecard failed: ${err.message}`);
+    }
+  }
+  const keepReview = existing.fnoAlert?.preOpenReview?.date === today ? existing.fnoAlert.preOpenReview : null;
   const fnoWithPreOpen = fnoAlert ? { ...fnoAlert } : null;
   if (fnoWithPreOpen) {
     if (keepPreOpen) fnoWithPreOpen.preOpenMovers = keepPreOpen;
     else delete fnoWithPreOpen.preOpenMovers;
+    if (keepReview) fnoWithPreOpen.preOpenReview = keepReview;
+    else delete fnoWithPreOpen.preOpenReview;
   }
 
   const output = {

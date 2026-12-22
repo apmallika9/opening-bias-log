@@ -104,6 +104,10 @@ export async function runPreOpenMovers(options = {}) {
       symbol: name,
       price: round2(last),
       gapPct,
+      preOpenPrice: round2(last),
+      prevClose: round2(close),
+      preOpenGapPct: gapPct,
+      suggestedDirection: side === "gainer" ? "CE 🟢" : "PE 🔴",
       preOpenValueCr,
       imbalanceRatio,
       imbalanceLabel: side === "gainer" ? "Buy/Sell" : "Sell/Buy",
@@ -144,7 +148,9 @@ export async function runPreOpenMovers(options = {}) {
   const now = new Date();
   const movers = {
     date: today,
+    dateIst: today,
     istTime: istTimeLabel(now),
+    capturedAtIst: istTimeLabel(now),
     capturedAt: now.toISOString(),
     universe: rows.length,
     fresh: isFresh,
@@ -184,8 +190,9 @@ function moverLine(row, idx) {
   const val = Number.isFinite(row.preOpenValueCr) ? ` · Val: ₹${fmtNum(row.preOpenValueCr, 2)} Cr` : "";
   const imb = Number.isFinite(row.imbalanceRatio) ? ` · ${row.imbalanceLabel || "Ratio"} ${row.imbalanceRatio.toFixed(1)}x` : "";
   const strength = row.strengthTag ? ` · ${esc(row.strengthTag)}` : "";
+  const watch = row.suggestedDirection ? ` · Watch ${esc(row.suggestedDirection)}` : "";
   const prior = row.priorBuildup ? ` · Prior: ${esc(row.priorBuildup)}` : (row.buildup ? ` · ${esc(row.buildup)}` : "");
-  return `${idx + 1}. <b>${esc(row.symbol)}</b> ${signedPct(row.gapPct)} · ₹${fmtNum(row.price, 1)}${val}${imb}${strength}${prior}`;
+  return `${idx + 1}. <b>${esc(row.symbol)}</b> ${signedPct(row.gapPct)} · ₹${fmtNum(row.price, 1)}${val}${imb}${strength}${watch}${prior}`;
 }
 
 export function buildPreOpenHtml(m) {
