@@ -862,8 +862,9 @@ function buildBiasHtml(feed) {
   ].join("\n");
 }
 
-export function buildTelegramMessages(feed) {
-  return [buildSnapshotHtml(feed), buildBiasHtml(feed)];
+export function buildTelegramMessages(feed, banners = []) {
+  const prefix = banners?.length ? `${banners.join("\n")}\n\n` : "";
+  return [`${prefix}${buildSnapshotHtml(feed)}`, buildBiasHtml(feed)];
 }
 
 /* ---------- 5-minute snapshot archive (intraday-history.json) ---------- */
@@ -973,20 +974,33 @@ function indexRecord(d) {
 
 const GATE_PATH = path.join(os.tmpdir(), "telegram-gate-state.json");
 const GATE_COOLDOWN_MS = 15 * 60 * 1000;
-const GATE_INDICES = ["nifty", "banknifty", "sensex"];
+const GATE_INDICES = [
+  ["nifty", "NIFTY"],
+  ["banknifty", "BANK NIFTY"],
+  ["sensex", "SENSEX"],
+];
+
+function emptyGateEntry() {
+  return { lastBias: null, activeSignal: null, lastSentAtMs: 0 };
+}
 
 function readGate(today) {
   try {
     const saved = JSON.parse(fs.readFileSync(GATE_PATH, "utf8"));
-    if (saved?.dateIst === today) return saved;
+    if (saved?.dateIst === today) {
+      for (const [key] of GATE_INDICES) {
+        saved[key] = { ...emptyGateEntry(), ...(saved[key] || {}) };
+      }
+      return saved;
+    }
   } catch {
     /* missing or unreadable: start fresh for the day */
   }
   return {
     dateIst: today,
-    nifty: { lastBias: null, lastSentAtMs: 0 },
-    banknifty: { lastBias: null, lastSentAtMs: 0 },
-    sensex: { lastBias: null, lastSentAtMs: 0 },
+    nifty: emptyGateEntry(),
+    banknifty: emptyGateEntry(),
+    sensex: emptyGateEntry(),
   };
 }
 
@@ -998,26 +1012,117 @@ function writeGate(gate) {
   }
 }
 
-// lastBias is the bias at the last alert, so NEUTRAL flicker inside a trend doesn't re-alert;
-// a CE/PE trend re-alerts after the cooldown, and any change of side alerts immediately.
-function evaluateGate(alert, gate, nowMs) {
-  const reasons = [];
-  let directional = false;
-  for (const key of GATE_INDICES) {
-    const side = alert?.[key]?.bias?.side;
-    if (side !== "CE" && side !== "PE") continue;
-    directional = true;
-    const prev = gate[key] || {};
-    if (side !== prev.lastBias) reasons.push(`${key.toUpperCase()} ${prev.lastBias || "NEUTRAL"} → ${side}`);
-    else if (nowMs - (prev.lastSentAtMs || 0) >= GATE_COOLDOWN_MS) reasons.push(`${key.toUpperCase()} ${side} still active (15m refresh)`);
-  }
-  if (reasons.length) return { send: true, reason: reasons.join("; ") };
-  return { send: false, reason: directional ? "COOLDOWN" : "NEUTRAL" };
+function parseHardStopLoss(stopLossText) {
+  const matches = String(stopLossText || "").match(/[\d,]+(?:\.\d+)?/g);
+  if (!matches?.length) return null;
+  const n = Number(matches[matches.length - 1].replace(/,/g, ""));
+  return Number.isFinite(n) && n > 0 ? n : null;
 }
 
-function markGateSent(gate, alert, nowMs) {
-  for (const key of GATE_INDICES) {
-    gate[key] = { lastBias: alert?.[key]?.bias?.side || "NEUTRAL", lastSentAtMs: nowMs };
+const GROUP_LABELS = {
+  chain: "Option Chain",
+  futures: "Futures/VWAP",
+  heavyweights: "Heavyweights",
+  straddle: "Straddle/IV",
+};
+
+function groupBreakdownNote(d, priorBias) {
+  const expected = priorBias === "CE" ? "bull" : "bear";
+  const g = d?.bias?.groups || {};
+  const lost = Object.entries(GROUP_LABELS)
+    .filter(([k]) => g[k] && g[k] !== expected)
+    .map(([, label]) => label);
+  const parts = [];
+  if (lost.length) parts.push(`4-Edge breakdown: ${lost.join(", ")}`);
+  if (d?.futures?.vwap > 0) {
+    parts.push(`Futures ${d.futures.aboveVwap ? "above" : "below"} VWAP`);
+  }
+  return parts.join(" · ");
+}
+
+// Evaluates the intraday Telegram gate. Active CE/PE signals immediately bypass the
+// 15-min cooldown and NEUTRAL silent filter on reversal, momentum loss, or SL breach.
+function evaluateGate(alert, gate, nowMs) {
+  const reasons = [];
+  const banners = [];
+  const slBreachedKeys = new Set();
+  let directional = false;
+
+  for (const [key, label] of GATE_INDICES) {
+    const d = alert?.[key];
+    const side = d?.bias?.side || "NEUTRAL";
+    const isDir = side === "CE" || side === "PE";
+    if (isDir) directional = true;
+    const prev = gate[key] || emptyGateEntry();
+    const active = prev.activeSignal || null;
+    const spot = Number(d?.spot);
+
+    if (active) {
+      // Case A: Reversal (PE -> CE or CE -> PE)
+      if (isDir && side !== active.bias) {
+        banners.push(`<b>🔄 TREND REVERSAL: EXIT ${esc(active.strike)} → NEW BIAS: ${side}</b> (${label})`);
+        reasons.push(`${label} REVERSAL ${active.bias} → ${side}`);
+        continue;
+      }
+      // Case B: Momentum Lost (CE/PE -> NEUTRAL) — bypass silent NEUTRAL filter once
+      if (!isDir) {
+        const why = groupBreakdownNote(d, active.bias);
+        banners.push(
+          `<b>⚠️ TREND WEAKENED (EXIT / TRAIL): ${label} ${esc(active.strike)} (${active.bias} → NEUTRAL)</b>`
+          + (why ? `\n${esc(why)}` : ""),
+        );
+        reasons.push(`${label} WEAKENED ${active.bias} → NEUTRAL`);
+        continue;
+      }
+      // Case C: Hard Stop-Loss Level Breached
+      const sl = Number(active.hardStopLoss);
+      const breached = sl > 0 && spot > 0 && (
+        (active.bias === "PE" && spot > sl) || (active.bias === "CE" && spot < sl)
+      );
+      if (breached) {
+        banners.push(
+          `<b>🛑 HARD STOP-LOSS BREACHED: EXIT ${esc(active.strike)} (Spot ${fmtNum(spot)} crossed ${fmtStrike(sl)})</b> (${label})`,
+        );
+        reasons.push(`${label} SL BREACHED (${active.strike})`);
+        slBreachedKeys.add(key);
+        continue;
+      }
+    }
+
+    if (!isDir) continue;
+    if (side !== prev.lastBias) reasons.push(`${label} ${prev.lastBias || "NEUTRAL"} → ${side}`);
+    else if (nowMs - (prev.lastSentAtMs || 0) >= GATE_COOLDOWN_MS) reasons.push(`${label} ${side} still active (15m refresh)`);
+  }
+
+  if (reasons.length) return { send: true, reason: reasons.join("; "), banners, slBreachedKeys: [...slBreachedKeys] };
+  return { send: false, reason: directional ? "COOLDOWN" : "NEUTRAL", banners: [], slBreachedKeys: [] };
+}
+
+function markGateSent(gate, alert, nowMs, decision) {
+  const slBreached = new Set(decision?.slBreachedKeys || []);
+  for (const [key] of GATE_INDICES) {
+    const d = alert?.[key];
+    const side = d?.bias?.side || "NEUTRAL";
+    const prev = gate[key] || emptyGateEntry();
+    if (slBreached.has(key) || (side !== "CE" && side !== "PE")) {
+      gate[key] = { lastBias: slBreached.has(key) ? side : "NEUTRAL", activeSignal: null, lastSentAtMs: nowMs };
+      continue;
+    }
+    const strike = d?.bias?.suggestedStrike || `${side}`;
+    const keepTime = prev.activeSignal?.bias === side && prev.activeSignal?.strike === strike
+      ? prev.activeSignal.firedAtIst
+      : (alert?.istTime || istTimeLabel());
+    gate[key] = {
+      lastBias: side,
+      activeSignal: {
+        bias: side,
+        strike,
+        entryTrigger: d?.bias?.entryTrigger || null,
+        hardStopLoss: parseHardStopLoss(d?.bias?.stopLoss),
+        firedAtIst: keepTime,
+      },
+      lastSentAtMs: nowMs,
+    };
   }
 }
 
@@ -1246,9 +1351,9 @@ export async function runUpdateFeed(options = {}) {
       console.log(`[TELEGRAM SKIPPED: NEUTRAL / COOLDOWN — saved to intraday-history.json] reason=${decision.reason}`);
     } else {
       try {
-        result.telegram = await sendTelegramMessages(buildTelegramMessages(output));
+        result.telegram = await sendTelegramMessages(buildTelegramMessages(output, decision.banners));
         telegramSent = true;
-        markGateSent(gate, output.fnoAlert, nowMs);
+        markGateSent(gate, output.fnoAlert, nowMs, decision);
         writeGate(gate);
       } catch (err) {
         result.telegram = { error: err.message };
