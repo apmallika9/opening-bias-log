@@ -213,6 +213,32 @@ function detectUnwinding(strikes, chain, spot, priorMap, steps) {
   }
   const atm = nearestStrike(strikes, spot);
   const atmIdx = strikes.indexOf(atm);
+
+  // 1. ATM Straddle Writing (Pinning): both CE and PE add >= 15% OI within ±1 strike of spot.
+  const atmBand = strikes.slice(Math.max(0, atmIdx - 1), atmIdx + 2);
+  const straddlePin = atmBand
+    .map((strike) => {
+      const row = chain.get(strike);
+      const prior = priorMap?.[String(strike)] || { ce: 0, pe: 0 };
+      const ceDelta = row.ceOi - (prior.ce || 0);
+      const peDelta = row.peOi - (prior.pe || 0);
+      const cePct = prior.ce > 0 ? ceDelta / prior.ce : 0;
+      const pePct = prior.pe > 0 ? peDelta / prior.pe : 0;
+      return { strike, ceDelta, peDelta, cePct, pePct, totalDelta: ceDelta + peDelta };
+    })
+    .filter((s) => s.cePct >= 0.15 && s.pePct >= 0.15)
+    .sort((a, b) => b.totalDelta - a.totalDelta)[0];
+  if (straddlePin) {
+    return {
+      strike: straddlePin.strike,
+      type: "STRADDLE",
+      oi: null,
+      oiChange: straddlePin.totalDelta,
+      signal: "STRADDLE_WRITING",
+      note: "ATM Straddle Writing (Pinning) → WAIT 🟡",
+    };
+  }
+
   const nearby = strikes.slice(Math.max(0, atmIdx - steps), atmIdx + steps + 1);
   const candidates = [];
   for (const strike of nearby) {
@@ -225,21 +251,26 @@ function detectUnwinding(strikes, chain, spot, priorMap, steps) {
     .filter((c) => c.oiChange < 0)
     .sort((a, b) => a.oiChange - b.oiChange)[0];
   if (unwinding) {
-    return {
-      ...unwinding,
-      signal: "UNWINDING",
-      note: `${fmtStrike(unwinding.strike)} ${unwinding.type} ${compactOi(unwinding.oiChange, { signed: true })} — unwinding / short covering`,
-    };
+    const fmtDelta = compactOi(unwinding.oiChange, { signed: true });
+    const note = unwinding.type === "CE"
+      ? `${fmtStrike(unwinding.strike)} CE ${fmtDelta} — Call Unwinding / Short Covering → CE 🟢`
+      : `${fmtStrike(unwinding.strike)} PE ${fmtDelta} — Put Unwinding / Support Break → PE 🔴`;
+    return { ...unwinding, signal: "UNWINDING", note };
   }
-  const writing = candidates.sort((a, b) => b.oiChange - a.oiChange)[0];
+  const directionalWrites = candidates.filter((c) => (
+    c.oiChange > 0 && ((c.type === "PE" && c.strike <= spot) || (c.type === "CE" && c.strike >= spot))
+  ));
+  const writing = (directionalWrites.length ? directionalWrites : candidates)
+    .sort((a, b) => b.oiChange - a.oiChange)[0];
   if (!writing) return null;
-  return {
-    ...writing,
-    signal: writing.oiChange > 0 ? "WRITING" : "FLAT",
-    note: writing.oiChange > 0
-      ? `${fmtStrike(writing.strike)} ${writing.type} ${compactOi(writing.oiChange, { signed: true })} — fresh writing`
-      : "No material ATM OI change",
-  };
+  if (writing.oiChange > 0) {
+    const fmtDelta = compactOi(writing.oiChange, { signed: true });
+    const note = writing.type === "PE"
+      ? `${fmtStrike(writing.strike)} PE ${fmtDelta} — Fresh Put Writing (Support) → CE 🟢`
+      : `${fmtStrike(writing.strike)} CE ${fmtDelta} — Fresh Call Writing (Ceiling) → PE 🔴`;
+    return { ...writing, signal: "WRITING", note };
+  }
+  return { ...writing, signal: "FLAT", note: "No material ATM OI change" };
 }
 
 /* ---------- Edge 1 + 4: futures basis, VWAP, depth, volume velocity ---------- */
@@ -558,6 +589,7 @@ function buildIndexAlert({ name, instruments, quotes, spot, futRow, prior, heavy
     nearCallWall,
     nearPutWall,
     unwinding,
+    oiActivity: unwinding?.note || null,
     futures,
     straddle,
     bias: computeBias({
@@ -913,6 +945,7 @@ function indexRecord(d) {
     nearS: d.nearPutWall?.strike ?? null,
     callWall: d.callWall?.strike ?? null,
     putWall: d.putWall?.strike ?? null,
+    oiActivity: d.oiActivity || d.unwinding?.note || null,
     bias: b.side ?? null,
     score: b.score ?? null,
     groups: b.groups ?? null,
