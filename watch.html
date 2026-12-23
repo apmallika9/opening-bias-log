@@ -198,10 +198,15 @@
     .guard-badge.warn { background: rgba(245, 158, 11, 0.2); color: #fbbf24; }
     .pos-list { font-size: 0.84rem; color: var(--muted); margin: 6px 0; }
     .pos-list div { padding: 2px 0; }
-    .gift-strip { margin-top: 14px; padding-top: 12px; border-top: 1px solid rgba(148, 163, 184, 0.16); }
-    .gift-strip .price-row { margin-top: 4px; }
-    .gift-strip .price { font-size: 1.55rem; }
-    .gift-strip .change { font-size: 0.95rem; }
+    .ticker-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+    @media (max-width: 820px) { .ticker-grid { grid-template-columns: 1fr; } }
+    .ticker-col { background: rgba(14, 23, 38, 0.55); border: 1px solid rgba(148, 163, 184, 0.16); border-radius: 10px; padding: 14px; display: flex; flex-direction: column; }
+    .ticker-col .price-row { margin: 10px 0 4px; gap: 8px; }
+    .ticker-col .price { font-size: 1.9rem; }
+    .ticker-col .change { font-size: 0.92rem; }
+    .ticker-col .levels { grid-template-columns: 1fr; gap: 8px; margin-top: 12px; }
+    .ticker-col .level { padding: 10px 12px; }
+    .ticker-col .level-value { font-size: 1.15rem; }
     .btn-danger { background: #b91c1c; border-color: #b91c1c; color: #fff; }
     .btn-danger:hover { background: #dc2626; }
     .btn-confirm { background: #15803d; border-color: #15803d; color: #fff; font-size: 0.95rem; padding: 10px 16px; }
@@ -288,68 +293,70 @@
     </header>
 
     <section class="ticker">
-      <div class="ticker-top">
-        <span class="pill">NIFTY 50 Live Ticker</span>
-        <span class="conn" id="conn">Connecting…</span>
-      </div>
-      <div class="price-row">
-        <span class="price" id="price">—</span>
-        <span class="change" id="change"></span>
-      </div>
-      <div class="tick-time" id="tick-time">Waiting for the first tick</div>
+      <div class="ticker-grid">
+        <div class="ticker-col">
+          <div class="ticker-top">
+            <span class="pill">GIFT NIFTY Futures</span>
+            <span class="conn" id="gn-conn">Loading…</span>
+          </div>
+          <div class="price-row">
+            <span class="price" id="gn-price">—</span>
+            <span class="change" id="gn-change"></span>
+          </div>
+          <div class="tick-time" id="gn-tick-time">Waiting for GIFT NIFTY quote</div>
+          <div class="tick-time" id="gn-range" style="margin-top:6px;"></div>
+        </div>
 
-      <div class="levels">
-        <div class="level level-above" id="level-above">
-          <div class="level-label">Watch Above (Resistance)</div>
-          <div class="level-value" id="above-value">—</div>
-          <div class="level-distance" id="above-distance"></div>
-          <div class="level-source" id="above-source"></div>
+        <div class="ticker-col">
+          <div class="ticker-top">
+            <span class="pill">NIFTY 50 Live Ticker</span>
+            <span class="conn" id="conn">Connecting…</span>
+          </div>
+          <div class="price-row">
+            <span class="price" id="price">—</span>
+            <span class="change" id="change"></span>
+          </div>
+          <div class="tick-time" id="tick-time">Waiting for the first tick</div>
+          <div class="levels">
+            <div class="level level-above" id="level-above">
+              <div class="level-label">Watch Above (Resistance)</div>
+              <div class="level-value" id="above-value">—</div>
+              <div class="level-distance" id="above-distance"></div>
+              <div class="level-source" id="above-source"></div>
+            </div>
+            <div class="level level-below" id="level-below">
+              <div class="level-label">Watch Below (Support)</div>
+              <div class="level-value" id="below-value">—</div>
+              <div class="level-distance" id="below-distance"></div>
+              <div class="level-source" id="below-source"></div>
+            </div>
+          </div>
         </div>
-        <div class="level level-below" id="level-below">
-          <div class="level-label">Watch Below (Support)</div>
-          <div class="level-value" id="below-value">—</div>
-          <div class="level-distance" id="below-distance"></div>
-          <div class="level-source" id="below-source"></div>
-        </div>
-      </div>
 
-      <div class="gift-strip">
-        <div class="ticker-top">
-          <span class="pill">GIFT NIFTY Futures</span>
-          <span class="conn" id="gn-conn">Loading…</span>
-        </div>
-        <div class="price-row">
-          <span class="price" id="gn-price">—</span>
-          <span class="change" id="gn-change"></span>
-        </div>
-        <div class="tick-time" id="gn-tick-time">Waiting for GIFT NIFTY quote</div>
-        <div class="tick-time" id="gn-range" style="margin-top:2px;"></div>
-      </div>
-    </section>
-
-    <section class="ticker" style="margin-top:14px;">
-      <div class="ticker-top">
-        <span class="pill">SENSEX Live Ticker</span>
-        <span class="conn" id="sx-conn">Connecting…</span>
-      </div>
-      <div class="price-row">
-        <span class="price" id="sx-price">—</span>
-        <span class="change" id="sx-change"></span>
-      </div>
-      <div class="tick-time" id="sx-tick-time">Waiting for the first tick</div>
-
-      <div class="levels">
-        <div class="level level-above" id="sx-level-above">
-          <div class="level-label">Near Resistance (OI Wall)</div>
-          <div class="level-value" id="sx-above-value">—</div>
-          <div class="level-distance" id="sx-above-distance"></div>
-          <div class="level-source" id="sx-above-source"></div>
-        </div>
-        <div class="level level-below" id="sx-level-below">
-          <div class="level-label">Near Support (OI Wall)</div>
-          <div class="level-value" id="sx-below-value">—</div>
-          <div class="level-distance" id="sx-below-distance"></div>
-          <div class="level-source" id="sx-below-source"></div>
+        <div class="ticker-col">
+          <div class="ticker-top">
+            <span class="pill">SENSEX Live Ticker</span>
+            <span class="conn" id="sx-conn">Connecting…</span>
+          </div>
+          <div class="price-row">
+            <span class="price" id="sx-price">—</span>
+            <span class="change" id="sx-change"></span>
+          </div>
+          <div class="tick-time" id="sx-tick-time">Waiting for the first tick</div>
+          <div class="levels">
+            <div class="level level-above" id="sx-level-above">
+              <div class="level-label">Near Resistance (OI Wall)</div>
+              <div class="level-value" id="sx-above-value">—</div>
+              <div class="level-distance" id="sx-above-distance"></div>
+              <div class="level-source" id="sx-above-source"></div>
+            </div>
+            <div class="level level-below" id="sx-level-below">
+              <div class="level-label">Near Support (OI Wall)</div>
+              <div class="level-value" id="sx-below-value">—</div>
+              <div class="level-distance" id="sx-below-distance"></div>
+              <div class="level-source" id="sx-below-source"></div>
+            </div>
+          </div>
         </div>
       </div>
     </section>
