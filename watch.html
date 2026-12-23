@@ -198,6 +198,10 @@
     .guard-badge.warn { background: rgba(245, 158, 11, 0.2); color: #fbbf24; }
     .pos-list { font-size: 0.84rem; color: var(--muted); margin: 6px 0; }
     .pos-list div { padding: 2px 0; }
+    .gift-strip { margin-top: 14px; padding-top: 12px; border-top: 1px solid rgba(148, 163, 184, 0.16); }
+    .gift-strip .price-row { margin-top: 4px; }
+    .gift-strip .price { font-size: 1.55rem; }
+    .gift-strip .change { font-size: 0.95rem; }
     .btn-danger { background: #b91c1c; border-color: #b91c1c; color: #fff; }
     .btn-danger:hover { background: #dc2626; }
     .btn-confirm { background: #15803d; border-color: #15803d; color: #fff; font-size: 0.95rem; padding: 10px 16px; }
@@ -308,6 +312,19 @@
           <div class="level-source" id="below-source"></div>
         </div>
       </div>
+
+      <div class="gift-strip">
+        <div class="ticker-top">
+          <span class="pill">GIFT NIFTY Futures</span>
+          <span class="conn" id="gn-conn">Loading…</span>
+        </div>
+        <div class="price-row">
+          <span class="price" id="gn-price">—</span>
+          <span class="change" id="gn-change"></span>
+        </div>
+        <div class="tick-time" id="gn-tick-time">Waiting for GIFT NIFTY quote</div>
+        <div class="tick-time" id="gn-range" style="margin-top:2px;"></div>
+      </div>
     </section>
 
     <section class="ticker" style="margin-top:14px;">
@@ -335,19 +352,6 @@
           <div class="level-source" id="sx-below-source"></div>
         </div>
       </div>
-    </section>
-
-    <section class="ticker" style="margin-top:14px;">
-      <div class="ticker-top">
-        <span class="pill">GIFT NIFTY Futures</span>
-        <span class="conn" id="gn-conn">Loading…</span>
-      </div>
-      <div class="price-row">
-        <span class="price" id="gn-price">—</span>
-        <span class="change" id="gn-change"></span>
-      </div>
-      <div class="tick-time" id="gn-tick-time">Waiting for GIFT NIFTY quote</div>
-      <div class="tick-time" id="gn-range" style="margin-top:4px;"></div>
     </section>
 
     <section class="card">
