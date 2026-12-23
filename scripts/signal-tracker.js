@@ -1,9 +1,12 @@
 import {
   findOpenSignal,
   insertSignal,
+  iterateSignalRows,
   latestSignals,
   openSignalIndices,
   readMeta,
+  SIGNAL_DB_COLUMNS,
+  signalSummaryByIndex,
   signalSummaryRow,
   updateSignal,
 } from "./db.js";
@@ -34,28 +37,27 @@ function round1(v) {
   return Math.round(v * 10) / 10;
 }
 
-function emptySummary() {
+function summarize(row) {
+  const closed = Number(row?.totalClosed) || 0;
+  const pct = (n) => (closed ? round1((n / closed) * 100) : 0);
   return {
-    totalClosed: 0,
-    wins: 0,
-    winRatePct: 0,
-    totalIndexPts: 0,
-    totalOptionPts: 0,
-    target25PlusHitRatePct: 0,
+    totalSignals: Number(row?.totalSignals) || 0,
+    openCount: Number(row?.openCount) || 0,
+    totalClosed: closed,
+    wins: Number(row?.wins) || 0,
+    losses: closed - (Number(row?.wins) || 0),
+    winRatePct: pct(Number(row?.wins) || 0),
+    totalIndexPts: round1(Number(row?.totalIndexPts) || 0),
+    totalOptionPts: round1(Number(row?.totalOptionPts) || 0),
+    avgPeakPts: row?.avgPeakPts === null || row?.avgPeakPts === undefined ? 0 : round1(row.avgPeakPts),
+    target25PlusHitRatePct: pct(Number(row?.scalpHits) || 0),
   };
 }
 
-function computeSummary() {
-  const row = signalSummaryRow();
-  if (!row?.totalClosed) return emptySummary();
-  return {
-    totalClosed: row.totalClosed,
-    wins: row.wins,
-    winRatePct: round1((row.wins / row.totalClosed) * 100),
-    totalIndexPts: round1(row.totalIndexPts),
-    totalOptionPts: round1(row.totalOptionPts),
-    target25PlusHitRatePct: round1((row.scalpHits / row.totalClosed) * 100),
-  };
+export function normalizeIndexFilter(value) {
+  if (!value) return null;
+  const key = String(value).trim().toLowerCase().replace(/[\s_-]+/g, "");
+  return INDEX_LABELS[key] || null;
 }
 
 export function onSignalTriggered({
@@ -211,10 +213,28 @@ export function formatClosedSignalLine(s) {
   return `📊 Signal Closed (${s.index} ${s.strike}): Secured ${sign(s.capturedIndexPts)} pts (Peak ${sign(s.peakIndexPts)} pts${opt})${scalp}`;
 }
 
-export function getSignalPerformance(limit = 50) {
+export function getSignalPerformance(options = 50) {
+  const { limit = 50, ...filters } = typeof options === "number" ? { limit: options } : options;
+  const { index: _index, ...comparisonFilters } = filters;
+  const byIndexRows = new Map(signalSummaryByIndex(comparisonFilters).map((r) => [r.indexName, r]));
   return {
     updatedAt: readMeta("signals_updated_at"),
-    summary: computeSummary(),
-    signals: latestSignals(limit),
+    filters,
+    summary: summarize(signalSummaryRow(filters)),
+    byIndex: Object.values(INDEX_LABELS).map((index) => ({ index, ...summarize(byIndexRows.get(index)) })),
+    signals: latestSignals(limit, filters),
   };
+}
+
+function csvCell(v) {
+  if (v === null || v === undefined) return "";
+  const s = String(v);
+  return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+
+export function* signalCsvLines(filters = {}) {
+  yield `${SIGNAL_DB_COLUMNS.join(",")}\r\n`;
+  for (const row of iterateSignalRows(filters)) {
+    yield `${SIGNAL_DB_COLUMNS.map((c) => csvCell(row[c])).join(",")}\r\n`;
+  }
 }

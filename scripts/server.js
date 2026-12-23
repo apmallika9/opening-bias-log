@@ -32,7 +32,7 @@ import {
   setMode,
 } from "./order-executor.js";
 import { startPositionWatcher } from "./position-watcher.js";
-import { getSignalPerformance } from "./signal-tracker.js";
+import { getSignalPerformance, normalizeIndexFilter, signalCsvLines } from "./signal-tracker.js";
 import { deleteJournal, getDb, getDbStats, listJournal, upsertJournal } from "./db.js";
 
 dotenv.config();
@@ -42,6 +42,8 @@ const PAGES = {
   "/index.html": "index.html",
   "/watch": "watch.html",
   "/watch.html": "watch.html",
+  "/performance": "performance.html",
+  "/performance.html": "performance.html",
 };
 const PORT = Number(process.env.PORT) || 3000;
 const MAX_BODY_BYTES = 10 * 1024;
@@ -185,7 +187,42 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (req.method === "GET" && url.pathname === "/signal-performance") {
-    send(res, 200, getSignalPerformance(50));
+    const q = url.searchParams;
+    const filters = {};
+    if (q.get("index")) {
+      filters.index = normalizeIndexFilter(q.get("index"));
+      if (!filters.index) {
+        send(res, 400, { ok: false, error: "index must be NIFTY, BANKNIFTY, or SENSEX" });
+        return;
+      }
+    }
+    for (const key of ["from", "to"]) {
+      const v = q.get(key);
+      if (!v) continue;
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(v)) {
+        send(res, 400, { ok: false, error: `${key} must be YYYY-MM-DD` });
+        return;
+      }
+      filters[key] = v;
+    }
+    const status = String(q.get("status") || "").toUpperCase();
+    if (status === "OPEN" || status === "CLOSED") filters.status = status;
+
+    if (q.get("format") === "csv") {
+      const stamp = [filters.index?.replace(" ", ""), filters.from, filters.to].filter(Boolean).join("_") || "all";
+      res.writeHead(200, {
+        "Access-Control-Allow-Origin": "*",
+        "Content-Type": "text/csv; charset=utf-8",
+        "Content-Disposition": `attachment; filename="bias-signals-${stamp}.csv"`,
+        "Cache-Control": "no-store",
+      });
+      for (const line of signalCsvLines(filters)) res.write(line);
+      res.end();
+      return;
+    }
+
+    const limit = Math.min(Math.max(Number(q.get("limit")) || 50, 1), 5000);
+    send(res, 200, getSignalPerformance({ limit, ...filters }));
     return;
   }
 

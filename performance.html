@@ -1,0 +1,374 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Signal Performance &amp; Backtest Ledger</title>
+  <style>
+    :root {
+      --bg: #070d16;
+      --card: #0e1726;
+      --card-2: #132033;
+      --text: #f5f7fa;
+      --muted: #a6b3c7;
+      --accent: #ff6a00;
+      --accent-hover: #ff8229;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --bad: #f87171;
+      --border: rgba(255, 255, 255, 0.11);
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.55;
+      padding: 24px 16px 64px;
+    }
+    .wrap { max-width: 1200px; margin: 0 auto; }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 20px;
+      padding-bottom: 14px;
+      border-bottom: 1px solid var(--border);
+    }
+    h1 { font-size: 1.5rem; }
+    h2 { font-size: 1.05rem; margin-bottom: 12px; }
+    .sub { color: var(--muted); font-size: 0.9rem; }
+    .topnav { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 16px; }
+    .topnav a {
+      padding: 6px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--card-2);
+      color: var(--text);
+      font-size: 0.85rem;
+      font-weight: 600;
+      text-decoration: none;
+    }
+    .topnav a:hover { border-color: var(--accent); }
+    .topnav a.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+    .pill {
+      display: inline-block;
+      font-size: 0.78rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--accent);
+    }
+    button, select, input[type="date"] {
+      background: var(--card-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      padding: 8px 12px;
+      border-radius: 8px;
+      font-size: 0.88rem;
+      font-weight: 600;
+      font-family: inherit;
+    }
+    button { cursor: pointer; }
+    button:hover, select:hover, input[type="date"]:hover { border-color: var(--accent); }
+    input[type="date"] { color-scheme: dark; }
+    .btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+    .btn-primary:hover { background: var(--accent-hover); }
+
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 18px 20px;
+      margin-bottom: 20px;
+    }
+    .filters { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end; }
+    .filters label { display: flex; flex-direction: column; gap: 4px; font-size: 0.78rem; color: var(--muted); font-weight: 600; }
+    .filters .spacer { flex: 1; }
+    .status-line { margin-top: 10px; font-size: 0.82rem; color: var(--muted); }
+
+    .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; margin-bottom: 20px; }
+    .kpi {
+      background: linear-gradient(135deg, rgba(255, 106, 0, 0.12), rgba(14, 23, 38, 0.95));
+      border: 1px solid rgba(255, 106, 0, 0.35);
+      border-radius: 12px;
+      padding: 14px 16px;
+    }
+    .kpi .label { font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); font-weight: 700; }
+    .kpi .value { font-size: 1.7rem; font-weight: 800; margin-top: 4px; }
+    .kpi .hint { font-size: 0.78rem; color: var(--muted); }
+
+    .breakdown { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; }
+    .idx-card { background: var(--card-2); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; }
+    .idx-card.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
+    .idx-card h3 { font-size: 0.95rem; margin-bottom: 8px; display: flex; justify-content: space-between; }
+    .idx-row { display: flex; justify-content: space-between; font-size: 0.86rem; padding: 3px 0; border-bottom: 1px dashed var(--border); }
+    .idx-row:last-child { border-bottom: none; }
+    .idx-row span:first-child { color: var(--muted); }
+
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.82rem; white-space: nowrap; }
+    th, td { padding: 8px 10px; text-align: left; border-bottom: 1px solid var(--border); }
+    th { color: var(--muted); font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.05em; position: sticky; top: 0; background: var(--card); }
+    td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+    tbody tr:hover { background: rgba(255, 255, 255, 0.03); }
+    .pos { color: var(--ok); font-weight: 700; }
+    .neg { color: var(--bad); font-weight: 700; }
+    .tag { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 0.72rem; font-weight: 700; }
+    .tag-ce { background: rgba(16, 185, 129, 0.15); color: #10b981; border: 1px solid rgba(16, 185, 129, 0.4); }
+    .tag-pe { background: rgba(239, 68, 68, 0.15); color: #ef4444; border: 1px solid rgba(239, 68, 68, 0.4); }
+    .tag-open { background: rgba(245, 158, 11, 0.15); color: var(--warn); border: 1px solid rgba(245, 158, 11, 0.4); }
+    .tag-closed { background: rgba(166, 179, 199, 0.12); color: var(--muted); border: 1px solid var(--border); }
+    .empty { text-align: center; color: var(--muted); padding: 28px 0; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <nav class="topnav">
+      <a href="./">📓 Bias Log</a>
+      <a href="./watch.html">📡 Live Watch</a>
+      <a href="./performance.html" class="active">📊 Signal Performance</a>
+    </nav>
+    <header>
+      <div>
+        <span class="pill">Signal Performance &amp; Backtest Ledger</span>
+        <h1>Bias Signal Scorecard</h1>
+        <p class="sub">Every Telegram bias signal from entry to exit: points secured, peak excursion (MFE), and scalp hit rate.</p>
+      </div>
+    </header>
+
+    <section class="card">
+      <div class="filters">
+        <label>Index
+          <select id="f-index">
+            <option value="">All indices</option>
+            <option value="NIFTY">NIFTY</option>
+            <option value="BANKNIFTY">BANK NIFTY</option>
+            <option value="SENSEX">SENSEX</option>
+          </select>
+        </label>
+        <label>From
+          <input type="date" id="f-from" />
+        </label>
+        <label>To
+          <input type="date" id="f-to" />
+        </label>
+        <label>Status
+          <select id="f-status">
+            <option value="">All</option>
+            <option value="OPEN">Open</option>
+            <option value="CLOSED">Closed</option>
+          </select>
+        </label>
+        <button type="button" id="btn-reset">Reset</button>
+        <span class="spacer"></span>
+        <button type="button" id="btn-csv" class="btn-primary">⬇ Download CSV</button>
+      </div>
+      <div class="status-line" id="status-line">Loading…</div>
+    </section>
+
+    <section class="kpis">
+      <div class="kpi"><div class="label">Total Signals</div><div class="value" id="k-total">—</div><div class="hint" id="k-total-hint"></div></div>
+      <div class="kpi"><div class="label">Win Rate %</div><div class="value" id="k-win">—</div><div class="hint" id="k-win-hint"></div></div>
+      <div class="kpi"><div class="label">Net Index Points Secured</div><div class="value" id="k-pts">—</div><div class="hint" id="k-pts-hint"></div></div>
+      <div class="kpi"><div class="label">Avg Peak Points (MFE)</div><div class="value" id="k-peak">—</div><div class="hint">Best favourable move per closed signal</div></div>
+      <div class="kpi"><div class="label">25+ Pt Scalp Hit Rate %</div><div class="value" id="k-scalp">—</div><div class="hint">NIFTY 25 · BANK NIFTY 60 · SENSEX 80 pts</div></div>
+    </section>
+
+    <section class="card">
+      <h2>Index-by-Index Breakdown <span class="sub">(date &amp; status filters apply; all indices shown for comparison)</span></h2>
+      <div class="breakdown" id="breakdown"></div>
+    </section>
+
+    <section class="card">
+      <h2>Entry-to-Exit Signal Ledger</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Date</th>
+              <th>Index</th>
+              <th>Bias</th>
+              <th>Strike</th>
+              <th>Triggered</th>
+              <th class="num">Spot @ Alert</th>
+              <th class="num">Entry Trigger</th>
+              <th>Activated</th>
+              <th class="num">Entry Opt ₹</th>
+              <th class="num">Best Spot</th>
+              <th>Status</th>
+              <th>Closed</th>
+              <th>Exit Reason</th>
+              <th class="num">Exit Spot</th>
+              <th class="num">Exit Opt ₹</th>
+              <th class="num">Captured Pts</th>
+              <th class="num">Peak Pts</th>
+              <th class="num">Opt Pts</th>
+              <th>Scalp</th>
+            </tr>
+          </thead>
+          <tbody id="ledger"><tr><td colspan="19" class="empty">Loading…</td></tr></tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    const LIVE_FEED_URL_KEY = "tenaxa_live_feed_url_v1";
+    const REFRESH_MS = 30000;
+    const LEDGER_LIMIT = 5000;
+    const els = {
+      index: document.getElementById("f-index"),
+      from: document.getElementById("f-from"),
+      to: document.getElementById("f-to"),
+      status: document.getElementById("f-status"),
+      reset: document.getElementById("btn-reset"),
+      csv: document.getElementById("btn-csv"),
+      statusLine: document.getElementById("status-line"),
+      breakdown: document.getElementById("breakdown"),
+      ledger: document.getElementById("ledger"),
+    };
+
+    function endpointUrl(pathname) {
+      const remote = (localStorage.getItem(LIVE_FEED_URL_KEY) || "").trim();
+      if (remote) {
+        try { return new URL(pathname, remote).toString(); } catch { /* same origin */ }
+      }
+      return `.${pathname}`;
+    }
+
+    function escapeHtml(str) {
+      return String(str ?? "")
+        .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+    }
+
+    const fmt = (v, digits = 1) => (v === null || v === undefined || v === "" ? "—"
+      : Number(v).toLocaleString("en-IN", { maximumFractionDigits: digits }));
+    const signed = (v) => {
+      if (v === null || v === undefined) return "—";
+      const n = Number(v);
+      return `<span class="${n > 0 ? "pos" : n < 0 ? "neg" : ""}">${n > 0 ? "+" : ""}${fmt(n)}</span>`;
+    };
+
+    function currentFilters() {
+      const f = {};
+      if (els.index.value) f.index = els.index.value;
+      if (els.from.value) f.from = els.from.value;
+      if (els.to.value) f.to = els.to.value;
+      if (els.status.value) f.status = els.status.value;
+      return f;
+    }
+
+    function queryString(extra = {}) {
+      return new URLSearchParams({ ...currentFilters(), ...extra }).toString();
+    }
+
+    function applyUrlFilters() {
+      const q = new URLSearchParams(location.search);
+      els.index.value = q.get("index") || "";
+      els.from.value = q.get("from") || "";
+      els.to.value = q.get("to") || "";
+      els.status.value = (q.get("status") || "").toUpperCase();
+    }
+
+    function syncUrl() {
+      const qs = queryString();
+      history.replaceState(null, "", qs ? `?${qs}` : location.pathname);
+    }
+
+    function renderKpis(s) {
+      document.getElementById("k-total").textContent = fmt(s.totalSignals, 0);
+      document.getElementById("k-total-hint").textContent = `${s.totalClosed} closed · ${s.openCount} open`;
+      document.getElementById("k-win").textContent = s.totalClosed ? `${fmt(s.winRatePct)}%` : "—";
+      document.getElementById("k-win-hint").textContent = `${s.wins} wins · ${s.losses} losses`;
+      const pts = document.getElementById("k-pts");
+      pts.innerHTML = signed(s.totalIndexPts);
+      document.getElementById("k-pts-hint").textContent = `Option premium: ${s.totalOptionPts > 0 ? "+" : ""}${fmt(s.totalOptionPts)} pts`;
+      document.getElementById("k-peak").innerHTML = s.totalClosed ? signed(s.avgPeakPts) : "—";
+      document.getElementById("k-scalp").textContent = s.totalClosed ? `${fmt(s.target25PlusHitRatePct)}%` : "—";
+    }
+
+    function renderBreakdown(rows, selected) {
+      els.breakdown.innerHTML = rows.map((r) => `
+        <div class="idx-card${selected === r.index ? " selected" : ""}">
+          <h3><span>${escapeHtml(r.index)}</span><span class="sub">${r.totalSignals} signal${r.totalSignals === 1 ? "" : "s"}</span></h3>
+          <div class="idx-row"><span>Closed / Open</span><span>${r.totalClosed} / ${r.openCount}</span></div>
+          <div class="idx-row"><span>Win rate</span><span>${r.totalClosed ? `${fmt(r.winRatePct)}% (${r.wins}W · ${r.losses}L)` : "—"}</span></div>
+          <div class="idx-row"><span>Net index pts</span><span>${signed(r.totalIndexPts)}</span></div>
+          <div class="idx-row"><span>Avg peak (MFE)</span><span>${r.totalClosed ? signed(r.avgPeakPts) : "—"}</span></div>
+          <div class="idx-row"><span>Scalp hit rate</span><span>${r.totalClosed ? `${fmt(r.target25PlusHitRatePct)}%` : "—"}</span></div>
+          <div class="idx-row"><span>Option pts</span><span>${signed(r.totalOptionPts)}</span></div>
+        </div>`).join("");
+    }
+
+    function renderLedger(signals) {
+      if (!signals.length) {
+        els.ledger.innerHTML = '<tr><td colspan="19" class="empty">No signals match these filters yet.</td></tr>';
+        return;
+      }
+      els.ledger.innerHTML = signals.map((s) => `
+        <tr>
+          <td>${escapeHtml(s.dateIst)}</td>
+          <td>${escapeHtml(s.index)}</td>
+          <td><span class="tag ${s.bias === "CE" ? "tag-ce" : "tag-pe"}">${escapeHtml(s.bias)}</span></td>
+          <td>${escapeHtml(s.strike)}</td>
+          <td>${escapeHtml(s.triggeredAtIst) || "—"}</td>
+          <td class="num">${fmt(s.spotAtAlert)}</td>
+          <td class="num">${fmt(s.entryTrigger)}</td>
+          <td>${s.triggerActivated ? `✅ ${escapeHtml(s.activatedAtIst || "")} @ ${fmt(s.activatedSpot)}` : "⏳ Waiting"}</td>
+          <td class="num">${fmt(s.entryOptionPrice)}</td>
+          <td class="num">${fmt(s.bestSpot)}</td>
+          <td><span class="tag ${s.status === "OPEN" ? "tag-open" : "tag-closed"}">${escapeHtml(s.status)}</span></td>
+          <td>${escapeHtml(s.closedAtIst) || "—"}</td>
+          <td>${escapeHtml(s.exitReason) || "—"}</td>
+          <td class="num">${fmt(s.exitSpot)}</td>
+          <td class="num">${fmt(s.exitOptionPrice)}</td>
+          <td class="num">${signed(s.capturedIndexPts)}</td>
+          <td class="num">${signed(s.peakIndexPts)}</td>
+          <td class="num">${signed(s.capturedOptionPts)}</td>
+          <td>${s.status === "CLOSED" ? (s.hit25PtScalp ? "✅" : "❌") : "—"}</td>
+        </tr>`).join("");
+    }
+
+    async function load() {
+      try {
+        const res = await fetch(endpointUrl(`/signal-performance?${queryString({ limit: LEDGER_LIMIT })}`), { cache: "no-store" });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+        renderKpis(data.summary || {});
+        renderBreakdown(data.byIndex || [], data.filters?.index);
+        renderLedger(data.signals || []);
+        const updated = data.updatedAt ? new Date(data.updatedAt).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" }) : "never";
+        const shown = (data.signals || []).length;
+        els.statusLine.textContent = `${shown} signal${shown === 1 ? "" : "s"} shown · last signal update ${updated} IST · auto-refresh every 30s (checked ${new Date().toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata" })})`;
+      } catch (err) {
+        els.statusLine.textContent = `Could not load signal performance: ${err.message}`;
+      }
+    }
+
+    function onFilterChange() {
+      syncUrl();
+      load();
+    }
+
+    [els.index, els.from, els.to, els.status].forEach((el) => el.addEventListener("change", onFilterChange));
+    els.reset.addEventListener("click", () => {
+      els.index.value = "";
+      els.from.value = "";
+      els.to.value = "";
+      els.status.value = "";
+      onFilterChange();
+    });
+    els.csv.addEventListener("click", () => {
+      window.location.href = endpointUrl(`/signal-performance?${queryString({ format: "csv" })}`);
+    });
+
+    applyUrlFilters();
+    load();
+    setInterval(load, REFRESH_MS);
+  </script>
+</body>
+</html>

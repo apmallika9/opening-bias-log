@@ -38,6 +38,19 @@
       border-bottom: 1px solid var(--border);
     }
     h1 { font-size: 1.4rem; }
+    .topnav { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 16px; }
+    .topnav a {
+      padding: 6px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--card-2);
+      color: var(--text);
+      font-size: 0.85rem;
+      font-weight: 600;
+      text-decoration: none;
+    }
+    .topnav a:hover { border-color: var(--accent); text-decoration: none; }
+    .topnav a.active { background: var(--accent); border-color: var(--accent); color: #fff; }
     a { color: var(--accent); text-decoration: none; }
     a:hover { text-decoration: underline; }
     .sub { color: var(--muted); font-size: 0.9rem; }
@@ -271,12 +284,16 @@
 </head>
 <body>
   <div class="wrap">
+    <nav class="topnav">
+      <a href="./">📓 Bias Log</a>
+      <a href="./watch.html" class="active">📡 Live Watch</a>
+      <a href="./performance.html">📊 Signal Performance</a>
+    </nav>
     <header>
       <div>
         <h1>NIFTY 50 &amp; SENSEX Live Watch</h1>
         <p class="sub">Live spot vs your Watch Above / Below levels · alerts within ±<span id="proximity">10</span> pts</p>
       </div>
-      <a href="./">← Back to Bias Log</a>
     </header>
 
     <section class="ticker">

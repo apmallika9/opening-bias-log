@@ -290,21 +290,53 @@ export function openSignalIndices() {
   return db.prepare("SELECT DISTINCT index_name FROM bias_signals WHERE status = 'OPEN'").all().map((r) => r.index_name);
 }
 
-export function latestSignals(limit = 50) {
-  if (!getDb()) return [];
-  return db.prepare("SELECT * FROM bias_signals ORDER BY rowid DESC LIMIT ?").all(limit).map(rowToSignal);
+// Filters: { index: "NIFTY" | "BANK NIFTY" | "SENSEX", from/to: "YYYY-MM-DD", status: "OPEN" | "CLOSED" }.
+function signalWhere({ index, from, to, status } = {}) {
+  const clauses = [];
+  const params = [];
+  if (index) { clauses.push("index_name = ?"); params.push(index); }
+  if (from) { clauses.push("date_ist >= ?"); params.push(from); }
+  if (to) { clauses.push("date_ist <= ?"); params.push(to); }
+  if (status) { clauses.push("status = ?"); params.push(status); }
+  return { where: clauses.length ? `WHERE ${clauses.join(" AND ")}` : "", params };
 }
 
-export function signalSummaryRow() {
+export function latestSignals(limit = 50, filters = {}) {
+  if (!getDb()) return [];
+  const { where, params } = signalWhere(filters);
+  return db.prepare(`SELECT * FROM bias_signals ${where} ORDER BY rowid DESC LIMIT ?`)
+    .all(...params, limit).map(rowToSignal);
+}
+
+export function* iterateSignalRows(filters = {}) {
+  if (!getDb()) return;
+  const { where, params } = signalWhere(filters);
+  yield* db.prepare(`SELECT * FROM bias_signals ${where} ORDER BY rowid DESC`).iterate(...params);
+}
+
+export const SIGNAL_DB_COLUMNS = SIGNAL_COLUMNS;
+
+const SUMMARY_SELECT = `
+  COUNT(*) AS totalSignals,
+  COALESCE(SUM(CASE WHEN status = 'OPEN' THEN 1 ELSE 0 END), 0) AS openCount,
+  COALESCE(SUM(CASE WHEN status = 'CLOSED' THEN 1 ELSE 0 END), 0) AS totalClosed,
+  COALESCE(SUM(CASE WHEN status = 'CLOSED' AND captured_index_pts > 0 THEN 1 ELSE 0 END), 0) AS wins,
+  COALESCE(SUM(CASE WHEN status = 'CLOSED' THEN captured_index_pts END), 0) AS totalIndexPts,
+  COALESCE(SUM(CASE WHEN status = 'CLOSED' THEN captured_option_pts END), 0) AS totalOptionPts,
+  AVG(CASE WHEN status = 'CLOSED' THEN peak_index_pts END) AS avgPeakPts,
+  COALESCE(SUM(CASE WHEN status = 'CLOSED' THEN hit_25pt_scalp END), 0) AS scalpHits`;
+
+export function signalSummaryRow(filters = {}) {
   if (!getDb()) return null;
-  return db.prepare(`
-    SELECT COUNT(*) AS totalClosed,
-      COALESCE(SUM(CASE WHEN captured_index_pts > 0 THEN 1 ELSE 0 END), 0) AS wins,
-      COALESCE(SUM(captured_index_pts), 0) AS totalIndexPts,
-      COALESCE(SUM(captured_option_pts), 0) AS totalOptionPts,
-      COALESCE(SUM(hit_25pt_scalp), 0) AS scalpHits
-    FROM bias_signals WHERE status = 'CLOSED'
-  `).get();
+  const { where, params } = signalWhere(filters);
+  return db.prepare(`SELECT ${SUMMARY_SELECT} FROM bias_signals ${where}`).get(...params);
+}
+
+export function signalSummaryByIndex(filters = {}) {
+  if (!getDb()) return [];
+  const { where, params } = signalWhere(filters);
+  return db.prepare(`SELECT index_name AS indexName, ${SUMMARY_SELECT} FROM bias_signals ${where} GROUP BY index_name`)
+    .all(...params);
 }
 
 /* ---------- trades ---------- */
