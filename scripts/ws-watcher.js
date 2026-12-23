@@ -32,7 +32,9 @@ const state = {
 
 let ticker = null;
 let connecting = false;
+let disconnectedSinceMs = 0;
 let lastPrice = null;
+const STUCK_CONNECT_MS = 60 * 1000;
 let feedLevelsCache = { at: 0, nifty: null, sensex: null };
 const cooldowns = new Map();
 const sseClients = new Set();
@@ -427,6 +429,7 @@ function onTicks(ticks) {
 async function startTicker() {
   if (ticker || connecting) return;
   connecting = true;
+  disconnectedSinceMs = Date.now();
   state.status = "connecting";
   broadcast();
   try {
@@ -450,6 +453,7 @@ async function startTicker() {
     ticker.autoReconnect(true, 50, 5);
     ticker.on("connect", () => {
       state.connected = true;
+      disconnectedSinceMs = 0;
       state.status = "live";
       state.lastError = null;
       const all = [...tokens, ...extraTokens];
@@ -460,11 +464,18 @@ async function startTicker() {
     ticker.on("ticks", onTicks);
     ticker.on("reconnect", () => {
       state.connected = false;
+      if (!disconnectedSinceMs) disconnectedSinceMs = Date.now();
       state.status = "reconnecting";
       broadcast();
     });
     ticker.on("disconnect", () => {
       state.connected = false;
+      if (!disconnectedSinceMs) disconnectedSinceMs = Date.now();
+      broadcast();
+    });
+    ticker.on("close", () => {
+      state.connected = false;
+      if (!disconnectedSinceMs) disconnectedSinceMs = Date.now();
       broadcast();
     });
     ticker.on("error", (err) => {
@@ -499,6 +510,10 @@ function stopTicker(status) {
 
 function reconcile() {
   const shouldRun = state.enabled && inSession();
+  if (shouldRun && ticker && !state.connected && !connecting && disconnectedSinceMs && Date.now() - disconnectedSinceMs > STUCK_CONNECT_MS) {
+    console.warn("NIFTY/SENSEX ticker stuck disconnected; restarting with a fresh Kite session");
+    stopTicker("reconnecting");
+  }
   if (shouldRun && !ticker) startTicker();
   else if (!shouldRun && ticker) stopTicker(state.enabled ? "outside-session" : "disabled");
   else if (!shouldRun && state.status !== "outside-session" && state.status !== "disabled") {

@@ -205,7 +205,18 @@ async function loginWithTotp() {
   return accessToken;
 }
 
-export async function getKiteSession() {
+let sessionInFlight = null;
+
+export function getKiteSession() {
+  if (!sessionInFlight) {
+    sessionInFlight = resolveKiteSession().finally(() => {
+      sessionInFlight = null;
+    });
+  }
+  return sessionInFlight;
+}
+
+async function resolveKiteSession() {
   const apiKey = process.env.KITE_API_KEY;
   if (!apiKey) {
     throw new Error("KITE_API_KEY is not set");
