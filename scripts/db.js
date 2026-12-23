@@ -40,7 +40,9 @@ CREATE TABLE IF NOT EXISTS bias_signals (
   captured_index_pts REAL,
   peak_index_pts REAL,
   captured_option_pts REAL,
-  hit_25pt_scalp INTEGER DEFAULT 0
+  hit_25pt_scalp INTEGER DEFAULT 0,
+  breakeven_alert_sent INTEGER DEFAULT 0,
+  target_alert_sent INTEGER DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_bias_signals_open ON bias_signals (status, index_name);
 
@@ -170,6 +172,13 @@ function runLegacyImport() {
   console.log(`SQLite legacy import: ${counts.signals} signals, ${counts.trades} trades, ${counts.snapshots} snapshots`);
 }
 
+function migrateSchema() {
+  const cols = new Set(db.prepare("PRAGMA table_info(bias_signals)").all().map((c) => c.name));
+  for (const col of ["breakeven_alert_sent", "target_alert_sent"]) {
+    if (!cols.has(col)) db.exec(`ALTER TABLE bias_signals ADD COLUMN ${col} INTEGER DEFAULT 0`);
+  }
+}
+
 // Returns null (and logs once) when better-sqlite3 can't load, so callers degrade instead of crashing the server.
 export function getDb() {
   if (db) return db;
@@ -180,6 +189,7 @@ export function getDb() {
     db.pragma("journal_mode = WAL");
     db.pragma("synchronous = NORMAL");
     db.exec(SCHEMA);
+    migrateSchema();
     runLegacyImport();
     console.log(`SQLite ready at ${DB_PATH}`);
   } catch (err) {
@@ -221,6 +231,8 @@ function signalParams(s) {
     peak_index_pts: num(s.peakIndexPts),
     captured_option_pts: num(s.capturedOptionPts),
     hit_25pt_scalp: s.hit25PtScalp ? 1 : 0,
+    breakeven_alert_sent: s.breakevenAlertSent ? 1 : 0,
+    target_alert_sent: s.targetAlertSent ? 1 : 0,
   };
 }
 
@@ -260,6 +272,8 @@ export function rowToSignal(r) {
     peakIndexPts: r.peak_index_pts,
     capturedOptionPts: r.captured_option_pts,
     hit25PtScalp: Boolean(r.hit_25pt_scalp),
+    breakevenAlertSent: Boolean(r.breakeven_alert_sent),
+    targetAlertSent: Boolean(r.target_alert_sent),
   };
 }
 

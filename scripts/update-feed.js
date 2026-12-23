@@ -18,9 +18,9 @@ import { ROOT, commitFeedToGithub, getRepoFile, putRepoFile, readFeed, writeFeed
 import {
   closeOpenSignalsAtEod,
   formatClosedSignalLine,
-  onFiveMinTick,
   onSignalClosed,
   onSignalTriggered,
+  updateOpenSignalTick,
 } from "./signal-tracker.js";
 import { insertSnapshot, readSnapshots } from "./db.js";
 import {
@@ -1371,10 +1371,31 @@ export async function runUpdateFeed(options = {}) {
       : { send: true, reason: force ? "FORCED" : phase, banners: [], slBreachedKeys: [], exitEvents: [] };
 
     if (!dryRun) {
-      // 1. Update MFE & entry trigger activation for any currently open signals
+      // 1. Update MFE, entry trigger activation, and milestone alerts for any currently open signals
+      const milestoneMessages = [];
       for (const [key] of GATE_INDICES) {
         const d = output.fnoAlert?.[key];
-        if (d?.spot) onFiveMinTick({ index: key, timeIst: nowTimeIst, spot: d.spot });
+        if (!d?.spot) continue;
+        const side = d?.bias?.side;
+        const activeBias = gate[key]?.activeSignal?.bias;
+        const edgeAligned = Boolean((side === "CE" || side === "PE") && (!activeBias || side === activeBias));
+        const milestone = updateOpenSignalTick({
+          indexName: key,
+          timeIst: nowTimeIst,
+          spot: d.spot,
+          edgeAligned,
+        });
+        if (milestone?.message && phase === "INTRADAY_5M") {
+          milestoneMessages.push(esc(milestone.message));
+        }
+      }
+      if (milestoneMessages.length) {
+        try {
+          await sendTelegramMessages(milestoneMessages);
+          result.milestoneAlerts = milestoneMessages;
+        } catch (err) {
+          console.warn(`Milestone Telegram alert failed: ${err.message}`);
+        }
       }
       // 2. Close signals triggered by Reversal, Momentum Lost, or Hard SL Breach
       for (const ev of decision.exitEvents || []) {

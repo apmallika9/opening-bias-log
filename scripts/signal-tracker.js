@@ -23,6 +23,12 @@ const SCALP_THRESHOLDS = {
   SENSEX: 80,
 };
 
+const MILESTONE_THRESHOLDS = {
+  NIFTY: { breakevenPts: 20, targetPts: 35 },
+  "BANK NIFTY": { breakevenPts: 50, targetPts: 90 },
+  SENSEX: { breakevenPts: 65, targetPts: 120 },
+};
+
 function normalizeIndex(index) {
   const raw = String(index || "").trim();
   return INDEX_LABELS[raw.toLowerCase()] || raw.toUpperCase();
@@ -111,13 +117,22 @@ export function onSignalTriggered({
     peakIndexPts: null,
     capturedOptionPts: null,
     hit25PtScalp: false,
+    breakevenAlertSent: false,
+    targetAlertSent: false,
   };
 
   return insertSignal(entry) ? entry : null;
 }
 
-export function onFiveMinTick({ index, timeIst = "", spot, currentOptionPrice = null }) {
-  const idx = normalizeIndex(index);
+export function updateOpenSignalTick({
+  indexName,
+  index,
+  timeIst = "",
+  spot,
+  currentOptionPrice = null,
+  edgeAligned = false,
+}) {
+  const idx = normalizeIndex(indexName || index);
   const sp = numOrNull(spot);
   if (!sp) return null;
 
@@ -147,8 +162,36 @@ export function onFiveMinTick({ index, timeIst = "", spot, currentOptionPrice = 
     changed = true;
   }
 
+  let milestone = null;
+  if (open.triggerActivated) {
+    const baseSpot = open.activatedSpot ?? open.spotAtAlert;
+    const liveIndexPts = open.bias === "CE" ? round1(sp - baseSpot) : round1(baseSpot - sp);
+    const { breakevenPts, targetPts } = MILESTONE_THRESHOLDS[idx] || MILESTONE_THRESHOLDS.NIFTY;
+
+    if (!open.targetAlertSent && liveIndexPts >= targetPts) {
+      open.targetAlertSent = true;
+      open.breakevenAlertSent = true;
+      changed = true;
+      milestone = {
+        milestone: "TARGET_BOOK_PARTIAL",
+        message: `🎯 TARGET ZONE HIT (${idx} ${open.strike}): +${liveIndexPts} Index Pts secured! Book 50%–75% profits now and trail stop tightly on any runner.`,
+      };
+    } else if (!open.breakevenAlertSent && edgeAligned === true && liveIndexPts >= breakevenPts) {
+      open.breakevenAlertSent = true;
+      changed = true;
+      milestone = {
+        milestone: "TRAIL_BREAKEVEN",
+        message: `🛡️ CONTINUE HOLDING (${idx} ${open.strike}): +${liveIndexPts} Index Pts in profit & 4-Edge still aligned! Move SL to Cost (${baseSpot}) and hold for ${open.targetZone || "target"}.`,
+      };
+    }
+  }
+
   if (changed) updateSignal(open);
-  return open;
+  return milestone;
+}
+
+export function onFiveMinTick(args) {
+  return updateOpenSignalTick(args);
 }
 
 export function onSignalClosed({ index, timeIst = "", exitReason = "CLOSED", exitSpot, exitOptionPrice = null }) {
