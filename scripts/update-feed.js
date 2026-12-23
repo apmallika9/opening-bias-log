@@ -16,6 +16,13 @@ import { fetchRssHeadlines } from "./rss.js";
 import { quoteDate } from "./preopen-movers.js";
 import { ROOT, commitFeedToGithub, getRepoFile, putRepoFile, readFeed, writeFeed } from "./feed-store.js";
 import {
+  closeOpenSignalsAtEod,
+  formatClosedSignalLine,
+  onFiveMinTick,
+  onSignalClosed,
+  onSignalTriggered,
+} from "./signal-tracker.js";
+import {
   PAGE_URL,
   compactOi,
   esc,
@@ -1046,6 +1053,7 @@ function evaluateGate(alert, gate, nowMs) {
   const reasons = [];
   const banners = [];
   const slBreachedKeys = new Set();
+  const exitEvents = [];
   let directional = false;
 
   for (const [key, label] of GATE_INDICES) {
@@ -1062,6 +1070,7 @@ function evaluateGate(alert, gate, nowMs) {
       if (isDir && side !== active.bias) {
         banners.push(`<b>🔄 TREND REVERSAL: EXIT ${esc(active.strike)} → NEW BIAS: ${side}</b> (${label})`);
         reasons.push(`${label} REVERSAL ${active.bias} → ${side}`);
+        exitEvents.push({ key, exitReason: `REVERSAL_${active.bias}_TO_${side}`, spot });
         continue;
       }
       // Case B: Momentum Lost (CE/PE -> NEUTRAL) — bypass silent NEUTRAL filter once
@@ -1072,6 +1081,7 @@ function evaluateGate(alert, gate, nowMs) {
           + (why ? `\n${esc(why)}` : ""),
         );
         reasons.push(`${label} WEAKENED ${active.bias} → NEUTRAL`);
+        exitEvents.push({ key, exitReason: "MOMENTUM_LOST_NEUTRAL", spot });
         continue;
       }
       // Case C: Hard Stop-Loss Level Breached
@@ -1085,6 +1095,7 @@ function evaluateGate(alert, gate, nowMs) {
         );
         reasons.push(`${label} SL BREACHED (${active.strike})`);
         slBreachedKeys.add(key);
+        exitEvents.push({ key, exitReason: "HARD_SL_BREACHED", spot });
         continue;
       }
     }
@@ -1094,8 +1105,8 @@ function evaluateGate(alert, gate, nowMs) {
     else if (nowMs - (prev.lastSentAtMs || 0) >= GATE_COOLDOWN_MS) reasons.push(`${label} ${side} still active (15m refresh)`);
   }
 
-  if (reasons.length) return { send: true, reason: reasons.join("; "), banners, slBreachedKeys: [...slBreachedKeys] };
-  return { send: false, reason: directional ? "COOLDOWN" : "NEUTRAL", banners: [], slBreachedKeys: [] };
+  if (reasons.length) return { send: true, reason: reasons.join("; "), banners, slBreachedKeys: [...slBreachedKeys], exitEvents };
+  return { send: false, reason: directional ? "COOLDOWN" : "NEUTRAL", banners: [], slBreachedKeys: [], exitEvents };
 }
 
 function markGateSent(gate, alert, nowMs, decision) {
@@ -1338,10 +1349,62 @@ export async function runUpdateFeed(options = {}) {
     skipReason = fnoError ? `FNO_ERROR: ${fnoError.message}` : "NO_FNO_DATA";
   } else {
     const nowMs = Date.now();
-    const gate = readGate(istDateString());
+    const todayIst = istDateString();
+    const nowTimeIst = istTimeLabel();
+    const gate = readGate(todayIst);
     const decision = phase === "INTRADAY_5M" && !force
       ? evaluateGate(output.fnoAlert, gate, nowMs)
-      : { send: true, reason: force ? "FORCED" : phase };
+      : { send: true, reason: force ? "FORCED" : phase, banners: [], slBreachedKeys: [], exitEvents: [] };
+
+    if (!dryRun) {
+      // 1. Update MFE & entry trigger activation for any currently open signals
+      for (const [key] of GATE_INDICES) {
+        const d = output.fnoAlert?.[key];
+        if (d?.spot) onFiveMinTick({ index: key, timeIst: nowTimeIst, spot: d.spot });
+      }
+      // 2. Close signals triggered by Reversal, Momentum Lost, or Hard SL Breach
+      for (const ev of decision.exitEvents || []) {
+        const closed = onSignalClosed({ index: ev.key, timeIst: nowTimeIst, exitReason: ev.exitReason, exitSpot: ev.spot });
+        if (closed) decision.banners.push(esc(formatClosedSignalLine(closed)));
+      }
+      // 3. Auto-close any remaining open signals at/after 15:25 IST
+      if (istMinutes() >= 15 * 60 + 25) {
+        const spotsByIndex = {
+          NIFTY: output.fnoAlert?.nifty?.spot,
+          "BANK NIFTY": output.fnoAlert?.banknifty?.spot,
+          SENSEX: output.fnoAlert?.sensex?.spot,
+        };
+        const eodClosed = closeOpenSignalsAtEod({ timeIst: nowTimeIst, spotsByIndex });
+        for (const c of eodClosed) {
+          decision.banners.push(esc(formatClosedSignalLine(c)));
+        }
+        if (eodClosed.length && !decision.send) {
+          decision.send = true;
+          decision.reason = "EOD_SESSION_CLOSE";
+        }
+      } else {
+        // 4. Open/track any active CE or PE signals (unless SL just breached)
+        const slSet = new Set(decision.slBreachedKeys || []);
+        for (const [key] of GATE_INDICES) {
+          const d = output.fnoAlert?.[key];
+          const side = d?.bias?.side;
+          if ((side === "CE" || side === "PE") && !slSet.has(key)) {
+            onSignalTriggered({
+              dateIst: todayIst,
+              timeIst: nowTimeIst,
+              index: key,
+              bias: side,
+              strike: d.bias.suggestedStrike,
+              spot: d.spot,
+              entryTrigger: parseHardStopLoss(d.bias.entryTrigger),
+              targetZone: d.bias.targetZone,
+              hardStopLoss: parseHardStopLoss(d.bias.stopLoss),
+            });
+          }
+        }
+      }
+    }
+
     result.telegramGate = decision;
     if (dryRun) {
       skipReason = "DRY_RUN";

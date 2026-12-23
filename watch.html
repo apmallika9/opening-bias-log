@@ -188,6 +188,12 @@
     .ticker-col .levels { grid-template-columns: 1fr; gap: 8px; margin-top: 12px; }
     .ticker-col .level { padding: 10px 12px; }
     .ticker-col .level-value { font-size: 1.15rem; }
+    .sig-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin: 10px 0; }
+    @media (max-width: 680px) { .sig-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    .sig-kpi { background: var(--card-2); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; }
+    .sig-kpi span { display: block; font-size: 0.74rem; color: var(--muted); }
+    .sig-kpi strong { font-size: 1.1rem; color: var(--text); }
+    .sig-open { color: var(--warn); font-weight: 700; }
     .btn-danger { background: #b91c1c; border-color: #b91c1c; color: #fff; }
     .btn-danger:hover { background: #dc2626; }
     .btn-confirm { background: #15803d; border-color: #15803d; color: #fff; font-size: 0.95rem; padding: 10px 16px; }
@@ -528,6 +534,37 @@
 
       <h2 style="margin-top:14px;">Live Order Log</h2>
       <div class="history" id="history"><div>No orders yet today.</div></div>
+    </section>
+
+    <section class="card" id="signal-perf-card">
+      <div class="exec-head">
+        <h2 style="margin:0;">Bias Signal Track Record &amp; Points Secured</h2>
+        <span class="sub" id="sig-perf-updated">Loading…</span>
+      </div>
+      <div class="sig-kpis">
+        <div class="sig-kpi"><span>Signals Closed</span><strong id="sig-kpi-closed">0</strong></div>
+        <div class="sig-kpi"><span>Win Rate %</span><strong id="sig-kpi-winrate">—</strong></div>
+        <div class="sig-kpi"><span>Net Index Points Secured</span><strong id="sig-kpi-pts">0</strong></div>
+        <div class="sig-kpi"><span>25+ Pt Scalp Hit Rate %</span><strong id="sig-kpi-scalp">—</strong></div>
+      </div>
+      <div class="table-wrap">
+        <table class="trades">
+          <thead>
+            <tr>
+              <th>Date / Time</th>
+              <th>Index &amp; Strike</th>
+              <th>Entry → Exit Spot</th>
+              <th>Secured Pts</th>
+              <th>Peak Pts (MFE)</th>
+              <th>Option Pts</th>
+              <th>Exit Reason</th>
+            </tr>
+          </thead>
+          <tbody id="sig-perf-body">
+            <tr><td colspan="7" class="sub" style="text-align:left;">No bias signals logged yet.</td></tr>
+          </tbody>
+        </table>
+      </div>
     </section>
 
     <section class="card">
@@ -1349,7 +1386,55 @@
     setInterval(() => { if (latestStatus) renderExecutor(latestStatus); }, 1000);
 
     poll();
+    async function loadSignalPerformance() {
+      try {
+        const res = await fetch("./signal-performance", { cache: "no-store" });
+        if (!res.ok) return;
+        const data = await res.json();
+        const s = data?.summary || {};
+        const closed = Number(s.totalClosed) || 0;
+        const netPts = Number(s.totalIndexPts) || 0;
+        document.getElementById("sig-kpi-closed").textContent = String(closed);
+        document.getElementById("sig-kpi-winrate").textContent = closed ? `${s.winRatePct}% (${s.wins}/${closed})` : "—";
+        const elPts = document.getElementById("sig-kpi-pts");
+        elPts.textContent = `${netPts > 0 ? "+" : ""}${netPts} pts`;
+        elPts.className = netPts > 0 ? "pos" : netPts < 0 ? "neg" : "";
+        document.getElementById("sig-kpi-scalp").textContent = closed ? `${s.target25PlusHitRatePct}%` : "—";
+        document.getElementById("sig-perf-updated").textContent = data?.updatedAt
+          ? `Updated ${new Date(data.updatedAt).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })} IST`
+          : "Persistent ledger";
+        const rows = data?.signals || [];
+        const elBody = document.getElementById("sig-perf-body");
+        if (!rows.length) {
+          elBody.innerHTML = '<tr><td colspan="7" class="sub" style="text-align:left;">No bias signals logged yet.</td></tr>';
+          return;
+        }
+        const fmtPts = (v) => (v === null || v === undefined ? "—" : `${v > 0 ? "+" : ""}${v}`);
+        const ptsCls = (v) => (v > 0 ? "pos" : v < 0 ? "neg" : "");
+        elBody.innerHTML = rows.map((r) => {
+          const isOpen = r.status === "OPEN";
+          const entrySpot = r.activatedSpot ?? r.spotAtAlert;
+          const spotCell = isOpen ? `${fmt(entrySpot, 1)} → <span class="sig-open">OPEN</span>` : `${fmt(entrySpot, 1)} → ${fmt(r.exitSpot, 1)}`;
+          const secCell = isOpen ? '<span class="sig-open">LIVE</span>' : `<span class="${ptsCls(r.capturedIndexPts)}">${fmtPts(r.capturedIndexPts)}</span>`;
+          const peakCell = isOpen ? fmt(r.bestSpot, 1) : `<span class="${ptsCls(r.peakIndexPts)}">${fmtPts(r.peakIndexPts)}${r.hit25PtScalp ? " ✅" : ""}</span>`;
+          const optCell = r.capturedOptionPts !== null && r.capturedOptionPts !== undefined ? `<span class="${ptsCls(r.capturedOptionPts)}">${fmtPts(r.capturedOptionPts)}</span>` : "—";
+          const reasonCell = isOpen ? '<span class="sig-open">OPEN</span>' : escapeHtml(String(r.exitReason || "—").replace(/_/g, " "));
+          return `<tr>
+            <td style="text-align:left;">${escapeHtml(r.triggeredAtIst || r.dateIst || "—")}</td>
+            <td style="text-align:left;"><strong>${escapeHtml(r.index)}</strong> · ${escapeHtml(r.strike)}</td>
+            <td>${spotCell}</td>
+            <td>${secCell}</td>
+            <td>${peakCell}</td>
+            <td>${optCell}</td>
+            <td>${reasonCell}</td>
+          </tr>`;
+        }).join("");
+      } catch { /* keep last render */ }
+    }
+
     loadChain();
+    loadSignalPerformance();
+    setInterval(loadSignalPerformance, 60000);
     connectStream();
   </script>
 </body>

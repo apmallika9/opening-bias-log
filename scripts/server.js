@@ -32,6 +32,7 @@ import {
   setMode,
 } from "./order-executor.js";
 import { startPositionWatcher } from "./position-watcher.js";
+import { getSignalPerformance } from "./signal-tracker.js";
 
 dotenv.config();
 
@@ -179,6 +180,11 @@ const server = http.createServer(async (req, res) => {
 
   if (req.method === "GET" && url.pathname === "/orders/status") {
     send(res, 200, getExecutorStatus());
+    return;
+  }
+
+  if (req.method === "GET" && url.pathname === "/signal-performance") {
+    send(res, 200, getSignalPerformance(50));
     return;
   }
 

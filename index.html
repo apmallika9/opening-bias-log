@@ -333,6 +333,18 @@
     .fnob-pill.fnob-ce { background: rgba(16, 185, 129, 0.14); border: 1px solid rgba(16, 185, 129, 0.45); color: #6ee7b7; }
     .fnob-pill.fnob-pe { background: rgba(239, 68, 68, 0.14); border: 1px solid rgba(239, 68, 68, 0.45); color: #fca5a5; }
     .fnob-pill.fnob-wait { background: rgba(245, 158, 11, 0.14); border: 1px solid rgba(245, 158, 11, 0.45); color: #fcd34d; }
+    .sig-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin: 12px 0; }
+    @media (max-width: 680px) { .sig-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    .sig-kpi { background: rgba(14, 23, 38, 0.7); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; }
+    .sig-kpi span { display: block; font-size: 0.76rem; color: var(--muted); }
+    .sig-kpi strong { font-size: 1.2rem; color: var(--text); }
+    .sig-table-wrap { overflow-x: auto; }
+    .sig-table { width: 100%; border-collapse: collapse; font-size: 0.84rem; }
+    .sig-table th, .sig-table td { padding: 8px 10px; border-bottom: 1px solid var(--border); text-align: left; white-space: nowrap; }
+    .sig-table th { color: var(--muted); font-weight: 600; font-size: 0.76rem; text-transform: uppercase; letter-spacing: 0.04em; }
+    .sig-pos { color: var(--ok); font-weight: 700; }
+    .sig-neg { color: #f87171; font-weight: 700; }
+    .sig-open { color: #fbbf24; font-weight: 700; }
     .movers-section-title {
       font-size: 0.78rem;
       text-transform: uppercase;
@@ -413,6 +425,37 @@
         <input type="url" id="live-feed-url" placeholder="Optional feed URL override (defaults to ./market-feed.json on this domain)" />
         <button type="button" id="btn-save-feed-url">Save Live URL</button>
         <span class="sub" id="trigger-status"></span>
+      </div>
+    </section>
+
+    <section class="card" id="signal-perf-card" style="margin-bottom:20px;">
+      <div class="banner-top">
+        <span class="pill">Bias Signal Track Record &amp; Points Secured</span>
+        <span class="sub" id="sig-perf-updated">Loading…</span>
+      </div>
+      <div class="sig-kpis">
+        <div class="sig-kpi"><span>Signals Closed</span><strong id="sig-kpi-closed">0</strong></div>
+        <div class="sig-kpi"><span>Win Rate %</span><strong id="sig-kpi-winrate">—</strong></div>
+        <div class="sig-kpi"><span>Net Index Points Secured</span><strong id="sig-kpi-pts">0</strong></div>
+        <div class="sig-kpi"><span>25+ Pt Scalp Hit Rate %</span><strong id="sig-kpi-scalp">—</strong></div>
+      </div>
+      <div class="sig-table-wrap">
+        <table class="sig-table">
+          <thead>
+            <tr>
+              <th>Date / Time</th>
+              <th>Index &amp; Strike</th>
+              <th>Entry → Exit Spot</th>
+              <th>Secured Pts</th>
+              <th>Peak Pts (MFE)</th>
+              <th>Option Pts</th>
+              <th>Exit Reason</th>
+            </tr>
+          </thead>
+          <tbody id="sig-perf-body">
+            <tr><td colspan="7" class="sub">No bias signals logged yet.</td></tr>
+          </tbody>
+        </table>
       </div>
     </section>
 
@@ -1734,6 +1777,59 @@
     refresh();
     syncMarketFeed(false);
     setInterval(() => syncMarketFeed(false), 60000);
+    function renderSignalPerformance(data) {
+      const s = data?.summary || {};
+      const closed = Number(s.totalClosed) || 0;
+      const netPts = Number(s.totalIndexPts) || 0;
+      const elClosed = document.getElementById("sig-kpi-closed");
+      const elWin = document.getElementById("sig-kpi-winrate");
+      const elPts = document.getElementById("sig-kpi-pts");
+      const elScalp = document.getElementById("sig-kpi-scalp");
+      const elUpd = document.getElementById("sig-perf-updated");
+      const elBody = document.getElementById("sig-perf-body");
+      if (!elBody) return;
+      elClosed.textContent = String(closed);
+      elWin.textContent = closed ? `${s.winRatePct}% (${s.wins}/${closed})` : "—";
+      elPts.textContent = `${netPts > 0 ? "+" : ""}${netPts} pts`;
+      elPts.className = netPts > 0 ? "sig-pos" : netPts < 0 ? "sig-neg" : "";
+      elScalp.textContent = closed ? `${s.target25PlusHitRatePct}%` : "—";
+      elUpd.textContent = data?.updatedAt ? `Updated ${new Date(data.updatedAt).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })} IST` : "Persistent ledger";
+      const rows = data?.signals || [];
+      if (!rows.length) {
+        elBody.innerHTML = '<tr><td colspan="7" class="sub">No bias signals logged yet.</td></tr>';
+        return;
+      }
+      const fmtPts = (v) => (v === null || v === undefined ? "—" : `${v > 0 ? "+" : ""}${v}`);
+      const ptsCls = (v) => (v > 0 ? "sig-pos" : v < 0 ? "sig-neg" : "");
+      elBody.innerHTML = rows.map((r) => {
+        const isOpen = r.status === "OPEN";
+        const entrySpot = r.activatedSpot ?? r.spotAtAlert;
+        const spotCell = isOpen ? `${formatNum(entrySpot, 1)} → <span class="sig-open">OPEN</span>` : `${formatNum(entrySpot, 1)} → ${formatNum(r.exitSpot, 1)}`;
+        const secCell = isOpen ? '<span class="sig-open">LIVE</span>' : `<span class="${ptsCls(r.capturedIndexPts)}">${fmtPts(r.capturedIndexPts)}</span>`;
+        const peakCell = isOpen ? formatNum(r.bestSpot, 1) : `<span class="${ptsCls(r.peakIndexPts)}">${fmtPts(r.peakIndexPts)}${r.hit25PtScalp ? " ✅" : ""}</span>`;
+        const optCell = r.capturedOptionPts !== null && r.capturedOptionPts !== undefined ? `<span class="${ptsCls(r.capturedOptionPts)}">${fmtPts(r.capturedOptionPts)}</span>` : "—";
+        const reasonCell = isOpen ? '<span class="sig-open">OPEN</span>' : escapeHtml(String(r.exitReason || "—").replace(/_/g, " "));
+        return `<tr>
+          <td>${escapeHtml(r.triggeredAtIst || r.dateIst || "—")}</td>
+          <td><strong>${escapeHtml(r.index)}</strong> · ${escapeHtml(r.strike)}</td>
+          <td>${spotCell}</td>
+          <td>${secCell}</td>
+          <td>${peakCell}</td>
+          <td>${optCell}</td>
+          <td>${reasonCell}</td>
+        </tr>`;
+      }).join("");
+    }
+
+    async function loadSignalPerformance() {
+      try {
+        const res = await fetch("./signal-performance", { cache: "no-store" });
+        if (res.ok) renderSignalPerformance(await res.json());
+      } catch { /* ignore when static */ }
+    }
+
+    loadSignalPerformance();
+    setInterval(loadSignalPerformance, 60000);
   </script>
 </body>
 </html>
