@@ -1,0 +1,474 @@
+import fs from "node:fs";
+import path from "node:path";
+import { createRequire } from "node:module";
+import { ROOT } from "./feed-store.js";
+
+const DATA_DIR = "/data";
+const DB_FILE = "trading.db";
+const SNAPSHOT_KEEP_DAYS = 30;
+const require = createRequire(import.meta.url);
+
+export const DB_PATH = fs.existsSync(DATA_DIR) ? path.join(DATA_DIR, DB_FILE) : path.join(ROOT, DB_FILE);
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS meta (
+  key TEXT PRIMARY KEY,
+  value TEXT
+);
+
+CREATE TABLE IF NOT EXISTS bias_signals (
+  id TEXT PRIMARY KEY,
+  date_ist TEXT,
+  triggered_at_ist TEXT,
+  index_name TEXT,
+  bias TEXT,
+  strike TEXT,
+  entry_option_price REAL,
+  spot_at_alert REAL,
+  entry_trigger REAL,
+  target_zone TEXT,
+  hard_stop_loss REAL,
+  activated_at_ist TEXT,
+  activated_spot REAL,
+  best_spot REAL,
+  best_option_price REAL,
+  status TEXT,
+  closed_at_ist TEXT,
+  exit_reason TEXT,
+  exit_spot REAL,
+  exit_option_price REAL,
+  captured_index_pts REAL,
+  peak_index_pts REAL,
+  captured_option_pts REAL,
+  hit_25pt_scalp INTEGER DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_bias_signals_open ON bias_signals (status, index_name);
+
+CREATE TABLE IF NOT EXISTS intraday_snapshots (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  date_ist TEXT,
+  time_ist TEXT,
+  phase TEXT,
+  vix REAL,
+  payload_json TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_intraday_snapshots_date ON intraday_snapshots (date_ist);
+
+CREATE TABLE IF NOT EXISTS trades (
+  id TEXT PRIMARY KEY,
+  date_ist TEXT,
+  mode TEXT,
+  index_name TEXT,
+  tradingsymbol TEXT,
+  quantity INTEGER,
+  entry_price REAL,
+  exit_price REAL,
+  stop_loss REAL,
+  target REAL,
+  charges REAL,
+  net_pnl REAL,
+  status TEXT,
+  exit_reason TEXT,
+  opened_at_ist TEXT,
+  closed_at_ist TEXT,
+  payload_json TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_trades_date ON trades (date_ist);
+
+CREATE TABLE IF NOT EXISTS journal_logs (
+  id TEXT PRIMARY KEY,
+  session_date TEXT,
+  index_watch TEXT,
+  observation TEXT,
+  next_thesis TEXT,
+  upside_trap TEXT,
+  downside_trap TEXT,
+  invalidation TEXT,
+  discipline_tag TEXT,
+  lesson TEXT,
+  updated_at_ist TEXT
+);
+`;
+
+let db = null;
+let openError = null;
+
+export function istStamp(date = new Date()) {
+  const parts = Object.fromEntries(new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Kolkata",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  }).formatToParts(date).map((p) => [p.type, p.value]));
+  return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}:${parts.second}`;
+}
+
+function getMeta(key) {
+  return db.prepare("SELECT value FROM meta WHERE key = ?").get(key)?.value ?? null;
+}
+
+export function setMeta(key, value) {
+  getDb()?.prepare("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+    .run(key, value === null || value === undefined ? null : String(value));
+}
+
+export function readMeta(key) {
+  return getDb() ? getMeta(key) : null;
+}
+
+function readLegacyJson(fileName, candidates) {
+  for (const dir of candidates) {
+    const p = path.join(dir, fileName);
+    try {
+      if (fs.existsSync(p)) return JSON.parse(fs.readFileSync(p, "utf8"));
+    } catch (err) {
+      console.warn(`Legacy ${fileName} read failed (${p}): ${err.message}`);
+    }
+  }
+  return null;
+}
+
+function legacyDirs() {
+  return fs.existsSync(DATA_DIR) ? [DATA_DIR, ROOT] : [ROOT];
+}
+
+function importLegacySignals() {
+  const parsed = readLegacyJson("signal-performance.json", legacyDirs());
+  const signals = Array.isArray(parsed?.signals) ? parsed.signals : [];
+  // Stored newest-first; insert oldest-first so rowid order matches trigger order.
+  for (const s of [...signals].reverse()) insertSignalRow(s, { ignoreExisting: true });
+  if (parsed?.updatedAt) setMeta("signals_updated_at", parsed.updatedAt);
+  return signals.length;
+}
+
+function importLegacyTrades() {
+  const parsed = readLegacyJson("paper-trades.json", legacyDirs());
+  const trades = Array.isArray(parsed?.trades) ? parsed.trades : [];
+  for (const t of [...trades].reverse()) upsertTradeRow({ mode: "PAPER", ...t });
+  return trades.length;
+}
+
+function importLegacySnapshots() {
+  const parsed = readLegacyJson("intraday-history.json", [ROOT]);
+  const entries = Array.isArray(parsed?.entries) ? parsed.entries : [];
+  for (const e of entries) insertSnapshotRow(e);
+  return entries.length;
+}
+
+function runLegacyImport() {
+  if (getMeta("legacy_import_done")) return;
+  const counts = db.transaction(() => ({
+    signals: importLegacySignals(),
+    trades: importLegacyTrades(),
+    snapshots: importLegacySnapshots(),
+  }))();
+  setMeta("legacy_import_done", new Date().toISOString());
+  console.log(`SQLite legacy import: ${counts.signals} signals, ${counts.trades} trades, ${counts.snapshots} snapshots`);
+}
+
+// Returns null (and logs once) when better-sqlite3 can't load, so callers degrade instead of crashing the server.
+export function getDb() {
+  if (db) return db;
+  if (openError) return null;
+  try {
+    const Database = require("better-sqlite3");
+    db = new Database(DB_PATH);
+    db.pragma("journal_mode = WAL");
+    db.pragma("synchronous = NORMAL");
+    db.exec(SCHEMA);
+    runLegacyImport();
+    console.log(`SQLite ready at ${DB_PATH}`);
+  } catch (err) {
+    openError = err;
+    db = null;
+    console.warn(`SQLite unavailable (${DB_PATH}): ${err.message}`);
+  }
+  return db;
+}
+
+/* ---------- bias_signals ---------- */
+
+const num = (v) => (v === null || v === undefined || v === "" || !Number.isFinite(Number(v)) ? null : Number(v));
+const str = (v) => (v === null || v === undefined ? null : String(v));
+
+function signalParams(s) {
+  return {
+    id: s.id,
+    date_ist: str(s.dateIst),
+    triggered_at_ist: str(s.triggeredAtIst),
+    index_name: str(s.index),
+    bias: str(s.bias),
+    strike: str(s.strike),
+    entry_option_price: num(s.entryOptionPrice),
+    spot_at_alert: num(s.spotAtAlert),
+    entry_trigger: num(s.entryTrigger),
+    target_zone: str(s.targetZone),
+    hard_stop_loss: num(s.hardStopLoss),
+    activated_at_ist: str(s.activatedAtIst),
+    activated_spot: num(s.activatedSpot),
+    best_spot: num(s.bestSpot),
+    best_option_price: num(s.bestOptionPrice),
+    status: str(s.status),
+    closed_at_ist: str(s.closedAtIst),
+    exit_reason: str(s.exitReason),
+    exit_spot: num(s.exitSpot),
+    exit_option_price: num(s.exitOptionPrice),
+    captured_index_pts: num(s.capturedIndexPts),
+    peak_index_pts: num(s.peakIndexPts),
+    captured_option_pts: num(s.capturedOptionPts),
+    hit_25pt_scalp: s.hit25PtScalp ? 1 : 0,
+  };
+}
+
+const SIGNAL_COLUMNS = Object.keys(signalParams({ id: "" }));
+
+function insertSignalRow(s, { ignoreExisting = false } = {}) {
+  const sql = `INSERT ${ignoreExisting ? "OR IGNORE " : ""}INTO bias_signals (${SIGNAL_COLUMNS.join(", ")})
+    VALUES (${SIGNAL_COLUMNS.map((c) => `@${c}`).join(", ")})`;
+  db.prepare(sql).run(signalParams(s));
+}
+
+export function rowToSignal(r) {
+  if (!r) return null;
+  return {
+    id: r.id,
+    dateIst: r.date_ist,
+    triggeredAtIst: r.triggered_at_ist,
+    index: r.index_name,
+    bias: r.bias,
+    strike: r.strike,
+    entryOptionPrice: r.entry_option_price,
+    spotAtAlert: r.spot_at_alert,
+    entryTrigger: r.entry_trigger,
+    targetZone: r.target_zone,
+    hardStopLoss: r.hard_stop_loss,
+    triggerActivated: r.activated_spot !== null,
+    activatedAtIst: r.activated_at_ist,
+    activatedSpot: r.activated_spot,
+    bestSpot: r.best_spot,
+    bestOptionPrice: r.best_option_price,
+    status: r.status,
+    closedAtIst: r.closed_at_ist,
+    exitReason: r.exit_reason,
+    exitSpot: r.exit_spot,
+    exitOptionPrice: r.exit_option_price,
+    capturedIndexPts: r.captured_index_pts,
+    peakIndexPts: r.peak_index_pts,
+    capturedOptionPts: r.captured_option_pts,
+    hit25PtScalp: Boolean(r.hit_25pt_scalp),
+  };
+}
+
+export function insertSignal(s) {
+  if (!getDb()) return false;
+  insertSignalRow(s);
+  setMeta("signals_updated_at", new Date().toISOString());
+  return true;
+}
+
+export function updateSignal(s) {
+  if (!getDb()) return false;
+  const sets = SIGNAL_COLUMNS.filter((c) => c !== "id").map((c) => `${c} = @${c}`).join(", ");
+  db.prepare(`UPDATE bias_signals SET ${sets} WHERE id = @id`).run(signalParams(s));
+  setMeta("signals_updated_at", new Date().toISOString());
+  return true;
+}
+
+export function findOpenSignal(indexLabel) {
+  if (!getDb()) return null;
+  return rowToSignal(db.prepare(
+    "SELECT * FROM bias_signals WHERE status = 'OPEN' AND index_name = ? ORDER BY rowid DESC LIMIT 1",
+  ).get(indexLabel));
+}
+
+export function openSignalIndices() {
+  if (!getDb()) return [];
+  return db.prepare("SELECT DISTINCT index_name FROM bias_signals WHERE status = 'OPEN'").all().map((r) => r.index_name);
+}
+
+export function latestSignals(limit = 50) {
+  if (!getDb()) return [];
+  return db.prepare("SELECT * FROM bias_signals ORDER BY rowid DESC LIMIT ?").all(limit).map(rowToSignal);
+}
+
+export function signalSummaryRow() {
+  if (!getDb()) return null;
+  return db.prepare(`
+    SELECT COUNT(*) AS totalClosed,
+      COALESCE(SUM(CASE WHEN captured_index_pts > 0 THEN 1 ELSE 0 END), 0) AS wins,
+      COALESCE(SUM(captured_index_pts), 0) AS totalIndexPts,
+      COALESCE(SUM(captured_option_pts), 0) AS totalOptionPts,
+      COALESCE(SUM(hit_25pt_scalp), 0) AS scalpHits
+    FROM bias_signals WHERE status = 'CLOSED'
+  `).get();
+}
+
+/* ---------- trades ---------- */
+
+function upsertTradeRow(t) {
+  db.prepare(`
+    INSERT INTO trades (id, date_ist, mode, index_name, tradingsymbol, quantity, entry_price, exit_price,
+      stop_loss, target, charges, net_pnl, status, exit_reason, opened_at_ist, closed_at_ist, payload_json)
+    VALUES (@id, @date_ist, @mode, @index_name, @tradingsymbol, @quantity, @entry_price, @exit_price,
+      @stop_loss, @target, @charges, @net_pnl, @status, @exit_reason, @opened_at_ist, @closed_at_ist, @payload_json)
+    ON CONFLICT(id) DO UPDATE SET
+      date_ist = excluded.date_ist, mode = excluded.mode, index_name = excluded.index_name,
+      tradingsymbol = excluded.tradingsymbol, quantity = excluded.quantity, entry_price = excluded.entry_price,
+      exit_price = excluded.exit_price, stop_loss = excluded.stop_loss, target = excluded.target,
+      charges = excluded.charges, net_pnl = excluded.net_pnl, status = excluded.status,
+      exit_reason = excluded.exit_reason, opened_at_ist = excluded.opened_at_ist,
+      closed_at_ist = excluded.closed_at_ist, payload_json = excluded.payload_json
+  `).run({
+    id: String(t.id),
+    date_ist: str(t.dateIst),
+    mode: str(t.mode || "PAPER"),
+    index_name: str(t.indexName || t.underlying || "NIFTY"),
+    tradingsymbol: str(t.tradingsymbol),
+    quantity: num(t.quantity),
+    entry_price: num(t.entryFillPrice ?? t.limitPrice ?? t.limitEntryPrice),
+    exit_price: num(t.exitPrice),
+    stop_loss: num(t.stopLoss),
+    target: num(t.target),
+    charges: num(t.estimatedCharges ?? t.charges),
+    net_pnl: num(t.netPnl),
+    status: str(t.status),
+    exit_reason: str(t.exitReason ?? t.missReason ?? t.error),
+    opened_at_ist: str(t.openedAtIst ?? t.timeIst),
+    closed_at_ist: str(t.closedAtIst),
+    payload_json: JSON.stringify(t),
+  });
+}
+
+export function upsertTrades(list) {
+  if (!getDb() || !list?.length) return false;
+  db.transaction((rows) => { for (const t of rows) upsertTradeRow(t); })(list);
+  return true;
+}
+
+export function loadTrades(mode) {
+  if (!getDb()) return null;
+  return db.prepare("SELECT payload_json FROM trades WHERE mode = ? ORDER BY rowid DESC").all(mode)
+    .map((r) => { try { return JSON.parse(r.payload_json); } catch { return null; } })
+    .filter(Boolean);
+}
+
+/* ---------- intraday_snapshots ---------- */
+
+function insertSnapshotRow(e) {
+  db.prepare(`INSERT INTO intraday_snapshots (date_ist, time_ist, phase, vix, payload_json)
+    VALUES (?, ?, ?, ?, ?)`).run(
+    str(e.dateIst),
+    str(e.timestampIst),
+    str(e.phase),
+    num(e.vix),
+    JSON.stringify(e),
+  );
+}
+
+function pruneCutoffDate() {
+  return istStamp(new Date(Date.now() - SNAPSHOT_KEEP_DAYS * 86400000)).slice(0, 10);
+}
+
+export function insertSnapshot(record) {
+  if (!getDb()) return null;
+  return db.transaction(() => {
+    insertSnapshotRow(record);
+    const pruned = db.prepare("DELETE FROM intraday_snapshots WHERE date_ist < ?").run(pruneCutoffDate()).changes;
+    return { ok: true, pruned };
+  })();
+}
+
+export function readSnapshots({ date } = {}) {
+  if (!getDb()) return null;
+  const rows = date
+    ? db.prepare("SELECT payload_json FROM intraday_snapshots WHERE date_ist = ? ORDER BY id").all(date)
+    : db.prepare("SELECT payload_json FROM intraday_snapshots ORDER BY id").all();
+  return rows.map((r) => { try { return JSON.parse(r.payload_json); } catch { return null; } }).filter(Boolean);
+}
+
+/* ---------- journal_logs ---------- */
+
+function rowToJournal(r) {
+  return {
+    id: r.id,
+    date: r.session_date,
+    instrument: r.index_watch || "",
+    observation: r.observation || "",
+    thesis: r.next_thesis || "",
+    trapUp: r.upside_trap || "",
+    trapDown: r.downside_trap || "",
+    invalidation: r.invalidation || "",
+    biasCheck: r.discipline_tag || "",
+    lesson: r.lesson || "",
+    updatedAtIst: r.updated_at_ist,
+    updatedAt: r.updated_at_ist ? Date.parse(`${r.updated_at_ist.replace(" ", "T")}+05:30`) || 0 : 0,
+  };
+}
+
+export function listJournal() {
+  if (!getDb()) return null;
+  return db.prepare("SELECT * FROM journal_logs ORDER BY session_date DESC, updated_at_ist DESC").all().map(rowToJournal);
+}
+
+export function upsertJournal(entry) {
+  if (!getDb()) return null;
+  const clip = (v, max = 2000) => String(v ?? "").slice(0, max);
+  const row = {
+    id: clip(entry.id, 64),
+    session_date: clip(entry.date, 10),
+    index_watch: clip(entry.instrument, 200),
+    observation: clip(entry.observation),
+    next_thesis: clip(entry.thesis),
+    upside_trap: clip(entry.trapUp, 500),
+    downside_trap: clip(entry.trapDown, 500),
+    invalidation: clip(entry.invalidation, 1000),
+    discipline_tag: clip(entry.biasCheck, 200),
+    lesson: clip(entry.lesson, 1000),
+    updated_at_ist: istStamp(entry.updatedAt ? new Date(Number(entry.updatedAt)) : new Date()),
+  };
+  db.prepare(`
+    INSERT INTO journal_logs (id, session_date, index_watch, observation, next_thesis, upside_trap, downside_trap,
+      invalidation, discipline_tag, lesson, updated_at_ist)
+    VALUES (@id, @session_date, @index_watch, @observation, @next_thesis, @upside_trap, @downside_trap,
+      @invalidation, @discipline_tag, @lesson, @updated_at_ist)
+    ON CONFLICT(id) DO UPDATE SET
+      session_date = excluded.session_date, index_watch = excluded.index_watch, observation = excluded.observation,
+      next_thesis = excluded.next_thesis, upside_trap = excluded.upside_trap, downside_trap = excluded.downside_trap,
+      invalidation = excluded.invalidation, discipline_tag = excluded.discipline_tag, lesson = excluded.lesson,
+      updated_at_ist = excluded.updated_at_ist
+  `).run(row);
+  return rowToJournal(row);
+}
+
+export function deleteJournal(id) {
+  if (!getDb()) return null;
+  return db.prepare("DELETE FROM journal_logs WHERE id = ?").run(String(id)).changes;
+}
+
+/* ---------- stats ---------- */
+
+export function getDbStats() {
+  if (!getDb()) return { ok: false, path: DB_PATH, error: openError?.message || "SQLite unavailable" };
+  const count = (table) => db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get().n;
+  let sizeBytes = 0;
+  for (const suffix of ["", "-wal", "-shm"]) {
+    try { sizeBytes += fs.statSync(`${DB_PATH}${suffix}`).size; } catch { /* file not created yet */ }
+  }
+  return {
+    ok: true,
+    path: DB_PATH,
+    onVolume: DB_PATH.startsWith(DATA_DIR),
+    sizeKb: Math.round((sizeBytes / 1024) * 10) / 10,
+    tables: {
+      bias_signals: count("bias_signals"),
+      intraday_snapshots: count("intraday_snapshots"),
+      trades: count("trades"),
+      journal_logs: count("journal_logs"),
+    },
+    legacyImportAt: getMeta("legacy_import_done"),
+  };
+}

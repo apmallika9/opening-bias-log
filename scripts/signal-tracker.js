@@ -1,10 +1,12 @@
-import fs from "node:fs";
-import path from "node:path";
-import { ROOT } from "./feed-store.js";
-
-const DATA_DIR = "/data";
-const FILE_NAME = "signal-performance.json";
-const MAX_SIGNALS = 200;
+import {
+  findOpenSignal,
+  insertSignal,
+  latestSignals,
+  openSignalIndices,
+  readMeta,
+  signalSummaryRow,
+  updateSignal,
+} from "./db.js";
 
 const INDEX_LABELS = {
   nifty: "NIFTY",
@@ -17,10 +19,6 @@ const SCALP_THRESHOLDS = {
   "BANK NIFTY": 60,
   SENSEX: 80,
 };
-
-function storagePath() {
-  return fs.existsSync(DATA_DIR) ? path.join(DATA_DIR, FILE_NAME) : path.join(ROOT, FILE_NAME);
-}
 
 function normalizeIndex(index) {
   const raw = String(index || "").trim();
@@ -47,55 +45,17 @@ function emptySummary() {
   };
 }
 
-function computeSummary(signals) {
-  const closed = signals.filter((s) => s.status === "CLOSED");
-  if (!closed.length) return emptySummary();
-  const wins = closed.filter((s) => Number(s.capturedIndexPts) > 0).length;
-  const totalIndexPts = round1(closed.reduce((acc, s) => acc + (Number(s.capturedIndexPts) || 0), 0));
-  const optClosed = closed.filter((s) => s.capturedOptionPts !== null && s.capturedOptionPts !== undefined);
-  const totalOptionPts = round1(optClosed.reduce((acc, s) => acc + (Number(s.capturedOptionPts) || 0), 0));
-  const scalpHits = closed.filter((s) => s.hit25PtScalp).length;
+function computeSummary() {
+  const row = signalSummaryRow();
+  if (!row?.totalClosed) return emptySummary();
   return {
-    totalClosed: closed.length,
-    wins,
-    winRatePct: round1((wins / closed.length) * 100),
-    totalIndexPts,
-    totalOptionPts,
-    target25PlusHitRatePct: round1((scalpHits / closed.length) * 100),
+    totalClosed: row.totalClosed,
+    wins: row.wins,
+    winRatePct: round1((row.wins / row.totalClosed) * 100),
+    totalIndexPts: round1(row.totalIndexPts),
+    totalOptionPts: round1(row.totalOptionPts),
+    target25PlusHitRatePct: round1((row.scalpHits / row.totalClosed) * 100),
   };
-}
-
-function loadStore() {
-  const p = storagePath();
-  try {
-    if (fs.existsSync(p)) {
-      const parsed = JSON.parse(fs.readFileSync(p, "utf8"));
-      const signals = Array.isArray(parsed?.signals) ? parsed.signals : [];
-      return { updatedAt: parsed?.updatedAt || null, signals, summary: computeSummary(signals) };
-    }
-  } catch (err) {
-    console.warn(`Signal performance read failed: ${err.message}`);
-  }
-  return { updatedAt: null, signals: [], summary: emptySummary() };
-}
-
-function saveStore(store) {
-  const trimmed = store.signals.slice(0, MAX_SIGNALS);
-  const out = {
-    updatedAt: new Date().toISOString(),
-    summary: computeSummary(trimmed),
-    signals: trimmed,
-  };
-  try {
-    fs.writeFileSync(storagePath(), `${JSON.stringify(out, null, 2)}\n`);
-  } catch (err) {
-    console.warn(`Signal performance write failed: ${err.message}`);
-  }
-  return out;
-}
-
-function findOpenSignal(signals, indexLabel) {
-  return signals.find((s) => s.status === "OPEN" && s.index === indexLabel) || null;
 }
 
 export function onSignalTriggered({
@@ -115,8 +75,7 @@ export function onSignalTriggered({
   const sp = numOrNull(spot);
   if ((side !== "CE" && side !== "PE") || !sp) return null;
 
-  const store = loadStore();
-  const existing = findOpenSignal(store.signals, idx);
+  const existing = findOpenSignal(idx);
   if (existing && existing.bias === side) {
     return existing;
   }
@@ -152,9 +111,7 @@ export function onSignalTriggered({
     hit25PtScalp: false,
   };
 
-  store.signals.unshift(entry);
-  saveStore(store);
-  return entry;
+  return insertSignal(entry) ? entry : null;
 }
 
 export function onFiveMinTick({ index, timeIst = "", spot, currentOptionPrice = null }) {
@@ -162,8 +119,7 @@ export function onFiveMinTick({ index, timeIst = "", spot, currentOptionPrice = 
   const sp = numOrNull(spot);
   if (!sp) return null;
 
-  const store = loadStore();
-  const open = findOpenSignal(store.signals, idx);
+  const open = findOpenSignal(idx);
   if (!open) return null;
 
   let changed = false;
@@ -189,14 +145,13 @@ export function onFiveMinTick({ index, timeIst = "", spot, currentOptionPrice = 
     changed = true;
   }
 
-  if (changed) saveStore(store);
+  if (changed) updateSignal(open);
   return open;
 }
 
 export function onSignalClosed({ index, timeIst = "", exitReason = "CLOSED", exitSpot, exitOptionPrice = null }) {
   const idx = normalizeIndex(index);
-  const store = loadStore();
-  const open = findOpenSignal(store.signals, idx);
+  const open = findOpenSignal(idx);
   if (!open) return null;
 
   const exSpot = numOrNull(exitSpot) ?? open.bestSpot ?? open.spotAtAlert;
@@ -229,15 +184,13 @@ export function onSignalClosed({ index, timeIst = "", exitReason = "CLOSED", exi
   open.capturedOptionPts = capturedOptionPts;
   open.hit25PtScalp = peakIndexPts >= scalpTarget;
 
-  saveStore(store);
+  updateSignal(open);
   return open;
 }
 
 export function closeOpenSignalsAtEod({ timeIst = "", spotsByIndex = {}, optionPricesByIndex = {} }) {
-  const store = loadStore();
-  const openIndices = store.signals.filter((s) => s.status === "OPEN").map((s) => s.index);
   const closed = [];
-  for (const idx of openIndices) {
+  for (const idx of openSignalIndices()) {
     const res = onSignalClosed({
       index: idx,
       timeIst,
@@ -259,10 +212,9 @@ export function formatClosedSignalLine(s) {
 }
 
 export function getSignalPerformance(limit = 50) {
-  const store = loadStore();
   return {
-    updatedAt: store.updatedAt,
-    summary: store.summary,
-    signals: store.signals.slice(0, limit),
+    updatedAt: readMeta("signals_updated_at"),
+    summary: computeSummary(),
+    signals: latestSignals(limit),
   };
 }

@@ -22,6 +22,7 @@ import {
   onSignalClosed,
   onSignalTriggered,
 } from "./signal-tracker.js";
+import { insertSnapshot, readSnapshots } from "./db.js";
 import {
   PAGE_URL,
   compactOi,
@@ -911,6 +912,12 @@ async function loadHistory() {
 }
 
 export async function readIntradayHistory({ date } = {}) {
+  try {
+    const stored = readSnapshots({ date });
+    if (stored?.length) return stored;
+  } catch (err) {
+    console.warn(`Intraday snapshots SQLite read failed: ${err.message}`);
+  }
   const entries = await loadHistory();
   return date ? entries.filter((e) => e.dateIst === date) : entries;
 }
@@ -926,6 +933,13 @@ function serializeHistory(entries) {
 }
 
 async function appendIntradayHistory(record) {
+  let sqlite = null;
+  try {
+    sqlite = insertSnapshot(record) || { skipped: "SQLite unavailable" };
+  } catch (err) {
+    sqlite = { error: err.message };
+    console.warn(`Intraday snapshot SQLite insert failed: ${err.message}`);
+  }
   const entries = keepLastTradingDays([...(await loadHistory()), record], HISTORY_KEEP_DAYS);
   const content = serializeHistory(entries);
   fs.writeFileSync(HISTORY_PATH, content);
@@ -939,7 +953,7 @@ async function appendIntradayHistory(record) {
       console.warn(`Intraday history sync failed: ${err.message}`);
     }
   }
-  return { entries: entries.length, github };
+  return { entries: entries.length, sqlite, github };
 }
 
 function indexRecord(d) {

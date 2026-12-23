@@ -714,6 +714,48 @@
       localStorage.setItem(key, JSON.stringify(val));
     }
 
+    // Journal entries live in SQLite (/journal); localStorage is the offline cache.
+    async function journalRequest(method, body, { promptForSecret = false } = {}) {
+      let secret = (localStorage.getItem(TRIGGER_SECRET_KEY) || "").trim();
+      if (!secret && promptForSecret) {
+        const entered = window.prompt("Enter your Railway TRIGGER_SECRET to sync the journal (saved only in this browser):");
+        if (entered && entered.trim()) {
+          secret = entered.trim();
+          localStorage.setItem(TRIGGER_SECRET_KEY, secret);
+        }
+      }
+      if (!secret) throw new Error("no TRIGGER_SECRET");
+      const res = await fetch(endpointUrl("/journal"), {
+        method,
+        headers: { "x-trigger-secret": secret, "Content-Type": "application/json" },
+        body: body ? JSON.stringify(body) : undefined,
+      });
+      if (res.status === 401) {
+        localStorage.removeItem(TRIGGER_SECRET_KEY);
+        throw new Error("invalid TRIGGER_SECRET");
+      }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      return data.entries || [];
+    }
+
+    async function syncJournalFromServer() {
+      if (!(localStorage.getItem(TRIGGER_SECRET_KEY) || "").trim()) return;
+      try {
+        let remote = await journalRequest("GET");
+        const remoteById = new Map(remote.map((e) => [e.id, e]));
+        const localOnly = readJsonKey(STORAGE_KEY, []).filter((e) => {
+          const r = remoteById.get(e.id);
+          return !r || (Number(e.updatedAt) || 0) - (Number(r.updatedAt) || 0) > 1000;
+        });
+        for (const entry of localOnly) remote = await journalRequest("POST", { entry });
+        writeJsonKey(STORAGE_KEY, remote);
+        refresh();
+      } catch (err) {
+        console.warn(`Journal sync failed: ${err.message}`);
+      }
+    }
+
     function escapeHtml(str) {
       return String(str || "")
         .replace(/&/g, "&amp;")
@@ -1596,8 +1638,15 @@
         : [record, ...entries];
       writeJsonKey(STORAGE_KEY, next);
       refresh();
-      els.saveStatus.textContent = "Saved";
-      setTimeout(() => { els.saveStatus.textContent = ""; }, 2000);
+      els.saveStatus.textContent = "Saved locally · syncing…";
+      journalRequest("POST", { entry: record }, { promptForSecret: true })
+        .then((entries) => {
+          writeJsonKey(STORAGE_KEY, entries);
+          refresh();
+          els.saveStatus.textContent = "Saved to database";
+        })
+        .catch((err) => { els.saveStatus.textContent = `Saved locally only (${err.message})`; })
+        .finally(() => setTimeout(() => { els.saveStatus.textContent = ""; }, 4000));
     });
 
     els.entriesList.addEventListener("click", (ev) => {
@@ -1622,6 +1671,8 @@
         const next = readJsonKey(STORAGE_KEY, []).filter((x) => x.id !== delId);
         writeJsonKey(STORAGE_KEY, next);
         refresh();
+        journalRequest("POST", { deleteId: delId })
+          .catch((err) => console.warn(`Journal delete sync failed: ${err.message}`));
       }
     });
 
@@ -1662,6 +1713,7 @@
             if (Array.isArray(parsed.events)) writeJsonKey(EVENTS_KEY, parsed.events);
           }
           refresh();
+          syncJournalFromServer();
         } catch {
           // Ignore invalid JSON files
         }
@@ -1775,6 +1827,7 @@
 
     resetForm();
     refresh();
+    syncJournalFromServer();
     syncMarketFeed(false);
     setInterval(() => syncMarketFeed(false), 60000);
     function renderSignalPerformance(data) {

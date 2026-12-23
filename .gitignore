@@ -3,3 +3,6 @@ node_modules/
 .DS_Store
 paper-trades.json
 intraday-history.json
+trading.db
+trading.db-wal
+trading.db-shm

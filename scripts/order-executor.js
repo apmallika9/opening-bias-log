@@ -3,7 +3,8 @@ import os from "node:os";
 import path from "node:path";
 import { getKiteAuthHeaders, getKiteSession, istDateString } from "./kite-auth.js";
 import { contractsForExpiry, fetchQuotes, loadNfoInstruments, nearestExpiry } from "./kite-data.js";
-import { ROOT, getRepoFile, putRepoFile } from "./feed-store.js";
+import { getRepoFile, putRepoFile } from "./feed-store.js";
+import { loadTrades, upsertTrades } from "./db.js";
 import { PAGE_URL, esc, fmtNum, sendTelegramMessages } from "./format.js";
 
 const STATE_PATH = path.join(os.tmpdir(), "order-exec-state.json");
@@ -198,6 +199,15 @@ function watchUrl() {
 
 function pushHistory(entry) {
   state.history = [entry, ...state.history].slice(0, HISTORY_LIMIT);
+  if (entry.status === "LIVE_PLACED" || entry.status === "LIVE_REJECTED") {
+    saveTradesToDb([{
+      ...entry,
+      id: `live-${entry.orderId || entry.id || Date.now()}`,
+      mode: "LIVE",
+      dateIst: istDateString(),
+      indexName: UNDERLYING,
+    }]);
+  }
 }
 
 function orderLine(o) {
@@ -214,43 +224,22 @@ async function telegram(lines) {
 
 /* ---------- Paper trade persistence ---------- */
 
-function paperPaths() {
-  const paths = [path.join(ROOT, PAPER_FILE)];
-  if (fs.existsSync(DATA_DIR)) paths.unshift(path.join(DATA_DIR, PAPER_FILE));
-  return paths;
-}
-
 function serializePaper() {
   return `${JSON.stringify({ updatedAt: new Date().toISOString(), trades: paper.trades }, null, 2)}\n`;
 }
 
-function readLocalPaper() {
-  for (const p of paperPaths()) {
-    try {
-      if (!fs.existsSync(p)) continue;
-      const parsed = JSON.parse(fs.readFileSync(p, "utf8"));
-      if (Array.isArray(parsed?.trades)) return parsed;
-    } catch (err) {
-      console.warn(`Paper trades read failed (${p}): ${err.message}`);
-    }
-  }
-  return null;
-}
-
-function writeLocalPaper(json) {
-  for (const p of paperPaths()) {
-    try {
-      fs.writeFileSync(p, json);
-    } catch (err) {
-      console.warn(`Paper trades write failed (${p}): ${err.message}`);
-    }
+function saveTradesToDb(trades) {
+  try {
+    upsertTrades(trades);
+  } catch (err) {
+    console.warn(`Trades SQLite write failed: ${err.message}`);
   }
 }
 
 function persistPaper(message) {
-  const json = serializePaper();
-  writeLocalPaper(json);
+  saveTradesToDb(paper.trades.map((t) => ({ ...t, mode: "PAPER" })));
   if (!process.env.GITHUB_TOKEN) return;
+  const json = serializePaper();
   // Synced to a non-deploy branch so trade logs never trigger a Railway redeploy mid-session.
   syncQueue = syncQueue
     .catch(() => {})
@@ -267,10 +256,15 @@ function persistPaper(message) {
 }
 
 async function loadPaperTrades() {
-  const local = readLocalPaper();
-  if (local?.trades?.length) {
-    paper = { trades: local.trades };
-    paperMeta.source = "local";
+  let stored = null;
+  try {
+    stored = loadTrades("PAPER");
+  } catch (err) {
+    console.warn(`Trades SQLite read failed: ${err.message}`);
+  }
+  if (stored?.length) {
+    paper = { trades: stored };
+    paperMeta.source = "sqlite";
     return;
   }
   if (!process.env.GITHUB_TOKEN) return;
@@ -280,7 +274,7 @@ async function loadPaperTrades() {
     if (Array.isArray(parsed?.trades)) {
       paper = { trades: parsed.trades };
       paperMeta.source = "github";
-      writeLocalPaper(serializePaper());
+      saveTradesToDb(paper.trades.map((t) => ({ ...t, mode: "PAPER" })));
     }
   } catch (err) {
     paperMeta.lastSyncError = `Restore from GitHub failed: ${err.message}`;

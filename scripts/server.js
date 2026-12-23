@@ -33,6 +33,7 @@ import {
 } from "./order-executor.js";
 import { startPositionWatcher } from "./position-watcher.js";
 import { getSignalPerformance } from "./signal-tracker.js";
+import { deleteJournal, getDb, getDbStats, listJournal, upsertJournal } from "./db.js";
 
 dotenv.config();
 
@@ -188,6 +189,40 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  if (req.method === "GET" && url.pathname === "/db/stats") {
+    const stats = getDbStats();
+    send(res, stats.ok ? 200 : 503, stats);
+    return;
+  }
+
+  if (url.pathname === "/journal" && (req.method === "GET" || req.method === "POST")) {
+    if (!authorized(req)) {
+      send(res, 401, { ok: false, error: "unauthorized" });
+      return;
+    }
+    try {
+      if (req.method === "POST") {
+        const body = await readJsonBody(req);
+        if (body.deleteId) {
+          if (deleteJournal(body.deleteId) === null) throw new Error("SQLite unavailable");
+        } else {
+          const entry = body.entry || body;
+          if (!entry.id || !/^\d{4}-\d{2}-\d{2}$/.test(String(entry.date || ""))) {
+            send(res, 400, { ok: false, error: "entry needs an id and a YYYY-MM-DD date" });
+            return;
+          }
+          if (!upsertJournal(entry)) throw new Error("SQLite unavailable");
+        }
+      }
+      const entries = listJournal();
+      if (!entries) throw new Error("SQLite unavailable");
+      send(res, 200, { ok: true, entries });
+    } catch (err) {
+      send(res, err.message === "SQLite unavailable" ? 503 : 400, { ok: false, error: err.message });
+    }
+    return;
+  }
+
   if (req.method === "GET" && url.pathname === "/orders/chain") {
     try {
       send(res, 200, await getOptionChain(currentNiftySpot()));
@@ -237,6 +272,7 @@ const server = http.createServer(async (req, res) => {
 
 server.listen(PORT, () => {
   console.log(`opening-bias-log server listening on ${PORT}`);
+  getDb();
   startWsWatcher();
   startPositionWatcher();
 });
