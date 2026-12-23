@@ -330,6 +330,9 @@
     .fnob-neg { color: #f87171; }
     .fnob-pill.fnob-pos { background: rgba(34, 197, 94, 0.14); }
     .fnob-pill.fnob-neg { background: rgba(239, 68, 68, 0.14); }
+    .fnob-pill.fnob-ce { background: rgba(16, 185, 129, 0.14); border: 1px solid rgba(16, 185, 129, 0.45); color: #6ee7b7; }
+    .fnob-pill.fnob-pe { background: rgba(239, 68, 68, 0.14); border: 1px solid rgba(239, 68, 68, 0.45); color: #fca5a5; }
+    .fnob-pill.fnob-wait { background: rgba(245, 158, 11, 0.14); border: 1px solid rgba(245, 158, 11, 0.45); color: #fcd34d; }
     .movers-section-title {
       font-size: 0.78rem;
       text-transform: uppercase;
@@ -917,6 +920,36 @@
       return rows.map((row) => `<div class="fno-metric">${row}</div>`).join("");
     }
 
+    function formatOiNote(note) {
+      if (!note) return "";
+      const s = String(note);
+      if (s.includes("→ CE 🟢") || s.includes("→ PE 🔴") || s.includes("→ WAIT 🟡")) return s;
+      // Upgrade cached/older strings so they render with clear directional tags too.
+      const m = s.match(/^([\d,]+\s+(CE|PE)\s+[+-]?[\d.,]+[KLCr]*)\s+—\s+(.+)$/i);
+      if (!m) return s;
+      const [, prefix, type, desc] = m;
+      const low = desc.toLowerCase();
+      if (low.includes("unwinding") || low.includes("short covering")) {
+        return type.toUpperCase() === "CE"
+          ? `${prefix} — Call Short Covering → CE 🟢`
+          : `${prefix} — Put Unwinding (Support Break) → PE 🔴`;
+      }
+      if (low.includes("fresh")) {
+        return type.toUpperCase() === "PE"
+          ? `${prefix} — Fresh Put Writing (Support) → CE 🟢`
+          : `${prefix} — Fresh Call Writing (Resistance) → PE 🔴`;
+      }
+      return s;
+    }
+
+    function oiPillClass(text) {
+      if (!text) return "";
+      if (text.includes("CE 🟢")) return "fnob-ce";
+      if (text.includes("PE 🔴")) return "fnob-pe";
+      if (text.includes("WAIT 🟡")) return "fnob-wait";
+      return "";
+    }
+
     function renderIndexCard(title, data) {
       if (fnoLayout === "B") return renderIndexCardB(title, data);
       if (!data) {
@@ -931,7 +964,7 @@
           <div class="fno-metric">Near: <strong>R ${escapeHtml(String(data.nearCallWall?.strike ?? "—"))} · S ${escapeHtml(String(data.nearPutWall?.strike ?? "—"))}</strong></div>
           <div class="fno-metric">Call Wall (Resistance): <strong>${escapeHtml(wallLabel(data.callWall))}</strong></div>
           <div class="fno-metric">Put Wall (Support): <strong>${escapeHtml(wallLabel(data.putWall))}</strong></div>
-          <div class="fno-metric">OI Unwinding / Buildup: <strong>${escapeHtml(data.unwinding?.note || "—")}</strong></div>
+          <div class="fno-metric">OI Unwinding / Buildup: <strong>${escapeHtml(formatOiNote(data.oiActivity || data.unwinding?.note) || "—")}</strong></div>
           ${renderEdgeMetrics(data)}
         </div>
       `;
@@ -1053,7 +1086,8 @@
           s.pinning ? "fnob-neg" : toneClass(s.changePct)));
         if (isNum(s.ivSkew)) pills.push(pill("IV skew", signedDelta(s.ivSkew)));
       }
-      if (data.unwinding?.note) pills.push(pill("OI", escapeHtml(data.unwinding.note)));
+      const oiText = formatOiNote(data.oiActivity || data.unwinding?.note);
+      if (oiText) pills.push(pill("OI", escapeHtml(oiText), oiPillClass(oiText)));
 
       return `
         <div class="fnob-card">
@@ -1322,8 +1356,8 @@
 
       if (!alert || !alert.nifty) {
         els.fnoContent.innerHTML = '<p class="sub">Live Nifty, Bank Nifty and Sensex Max Pain, PCR, Call/Put walls, OI unwinding, and India VIX will appear here after the Railway feed syncs.</p>';
-        return;
-      }
+          return;
+        }
 
       els.fnoContent.innerHTML = `
         <div class="morning-grid">
