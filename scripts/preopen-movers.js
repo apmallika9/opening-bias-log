@@ -14,8 +14,8 @@ const KNOWN_BUILDUPS = [
   "Long Buildup", "Short Covering", "Short Buildup", "Long Unwinding",
   "OI Accumulation", "Mild Bullish", "Mild Bearish",
 ];
-// Nightly labels carry a directional suffix ("Long Buildup · CE 🟢"); match on the base label.
-const isKnownBuildup = (label) => KNOWN_BUILDUPS.includes(String(label || "").split(" · ")[0]);
+// Nightly labels carry a directional suffix ("Long Buildup → Watch CE 🟢"); match on the base label.
+const isKnownBuildup = (label) => KNOWN_BUILDUPS.includes(String(label || "").split(/\s+[·→]\s+/)[0]);
 // Share of quotes that must carry today's trade date before we treat the pre-open as published.
 const MIN_FRESH_SHARE = 0.5;
 

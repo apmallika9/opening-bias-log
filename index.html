@@ -922,8 +922,11 @@
 
     function formatOiNote(note) {
       if (!note) return "";
-      const s = String(note);
-      if (s.includes("→ CE 🟢") || s.includes("→ PE 🔴") || s.includes("→ WAIT 🟡")) return s;
+      const s = String(note)
+        .replace(/→\s*CE 🟢/g, "→ Watch CE 🟢")
+        .replace(/→\s*PE 🔴/g, "→ Watch PE 🔴")
+        .replace(/→\s*WAIT 🟡/g, "→ Stay Flat 🟡");
+      if (s.includes("→ Watch CE 🟢") || s.includes("→ Watch PE 🔴") || s.includes("→ Stay Flat 🟡")) return s;
       // Upgrade cached/older strings so they render with clear directional tags too.
       const m = s.match(/^([\d,]+\s+(CE|PE)\s+[+-]?[\d.,]+[KLCr]*)\s+—\s+(.+)$/i);
       if (!m) return s;
@@ -931,13 +934,13 @@
       const low = desc.toLowerCase();
       if (low.includes("unwinding") || low.includes("short covering")) {
         return type.toUpperCase() === "CE"
-          ? `${prefix} — Call Short Covering → CE 🟢`
-          : `${prefix} — Put Unwinding (Support Break) → PE 🔴`;
+          ? `${prefix} — Call Short Covering → Watch CE 🟢`
+          : `${prefix} — Put Unwinding (Support Break) → Watch PE 🔴`;
       }
       if (low.includes("fresh")) {
         return type.toUpperCase() === "PE"
-          ? `${prefix} — Fresh Put Writing (Support) → CE 🟢`
-          : `${prefix} — Fresh Call Writing (Resistance) → PE 🔴`;
+          ? `${prefix} — Fresh Put Writing (Support) → Watch CE 🟢`
+          : `${prefix} — Fresh Call Writing (Resistance) → Watch PE 🔴`;
       }
       return s;
     }
@@ -946,7 +949,7 @@
       if (!text) return "";
       if (text.includes("CE 🟢")) return "fnob-ce";
       if (text.includes("PE 🔴")) return "fnob-pe";
-      if (text.includes("WAIT 🟡")) return "fnob-wait";
+      if (text.includes("Stay Flat 🟡") || text.includes("WAIT 🟡")) return "fnob-wait";
       return "";
     }
 

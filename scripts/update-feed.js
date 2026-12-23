@@ -235,7 +235,7 @@ function detectUnwinding(strikes, chain, spot, priorMap, steps) {
       oi: null,
       oiChange: straddlePin.totalDelta,
       signal: "STRADDLE_WRITING",
-      note: "ATM Straddle Writing (Range Pinning) → WAIT 🟡",
+      note: "ATM Straddle Writing (Range Pinning) → Stay Flat 🟡",
     };
   }
 
@@ -254,11 +254,11 @@ function detectUnwinding(strikes, chain, spot, priorMap, steps) {
     const fmtDelta = compactOi(unwinding.oiChange, { signed: true });
     if (unwinding.type === "CE") {
       const rollUp = candidates.some((c) => c.type === "CE" && c.strike > unwinding.strike && c.oiChange > 0);
-      const note = `${fmtStrike(unwinding.strike)} CE ${fmtDelta} — Call Short Covering${rollUp ? " · Roll-Up" : ""} → CE 🟢`;
+      const note = `${fmtStrike(unwinding.strike)} CE ${fmtDelta} — Call Short Covering${rollUp ? " · Roll-Up" : ""} → Watch CE 🟢`;
       return { ...unwinding, signal: "UNWINDING", note };
     }
     const rollDown = candidates.some((c) => c.type === "PE" && c.strike < unwinding.strike && c.oiChange > 0);
-    const note = `${fmtStrike(unwinding.strike)} PE ${fmtDelta} — Put Unwinding (Support Break)${rollDown ? " · Roll-Down" : ""} → PE 🔴`;
+    const note = `${fmtStrike(unwinding.strike)} PE ${fmtDelta} — Put Unwinding (Support Break)${rollDown ? " · Roll-Down" : ""} → Watch PE 🔴`;
     return { ...unwinding, signal: "UNWINDING", note };
   }
   const directionalWrites = candidates.filter((c) => (
@@ -270,8 +270,8 @@ function detectUnwinding(strikes, chain, spot, priorMap, steps) {
   if (writing.oiChange > 0) {
     const fmtDelta = compactOi(writing.oiChange, { signed: true });
     const note = writing.type === "PE"
-      ? `${fmtStrike(writing.strike)} PE ${fmtDelta} — Fresh Put Writing (Support) → CE 🟢`
-      : `${fmtStrike(writing.strike)} CE ${fmtDelta} — Fresh Call Writing (Resistance) → PE 🔴`;
+      ? `${fmtStrike(writing.strike)} PE ${fmtDelta} — Fresh Put Writing (Support) → Watch CE 🟢`
+      : `${fmtStrike(writing.strike)} CE ${fmtDelta} — Fresh Call Writing (Resistance) → Watch PE 🔴`;
     return { ...writing, signal: "WRITING", note };
   }
   return { ...writing, signal: "FLAT", note: "No material ATM OI change" };
@@ -729,9 +729,9 @@ function basisLine(f) {
   let read = "baseline — 5m change from next run";
   if (f.basisTrend === "expanding") {
     const label = f.aboveVwap === true
-      ? "expanding → Long Buildup → CE 🟢"
+      ? "expanding → Long Buildup → Watch CE 🟢"
       : f.aboveVwap === false
-        ? "expanding → Cash-Led Drop → PE 🔴"
+        ? "expanding → Cash-Led Drop → Watch PE 🔴"
         : "expanding";
     read = `5m ${signed(f.basisDelta, 1)}, ${label}`;
   }

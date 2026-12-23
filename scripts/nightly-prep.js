@@ -172,12 +172,12 @@ function oiChangePctFrom(q, oi, priorOi) {
 
 function classifyBuildup(pctChange, oiChangePct, isRollover = false) {
   let label;
-  if (Math.abs(pctChange) <= 0.35 && oiChangePct >= 8) label = "OI Accumulation · WAIT 🟡";
-  else if (pctChange > 0.35 && oiChangePct >= 0) label = "Long Buildup · CE 🟢";
-  else if (pctChange > 0.35 && oiChangePct < 0) label = "Short Covering · CE 🟢";
-  else if (pctChange < -0.35 && oiChangePct >= 0) label = "Short Buildup · PE 🔴";
-  else if (pctChange < -0.35 && oiChangePct < 0) label = "Long Unwinding · PE 🔴";
-  else label = pctChange >= 0 ? "Mild Bullish · CE 🟢" : "Mild Bearish · PE 🔴";
+  if (Math.abs(pctChange) <= 0.35 && oiChangePct >= 8) label = "OI Accumulation → Stay Flat 🟡";
+  else if (pctChange > 0.35 && oiChangePct >= 0) label = "Long Buildup → Watch CE 🟢";
+  else if (pctChange > 0.35 && oiChangePct < 0) label = "Short Covering → Watch CE 🟢";
+  else if (pctChange < -0.35 && oiChangePct >= 0) label = "Short Buildup → Watch PE 🔴";
+  else if (pctChange < -0.35 && oiChangePct < 0) label = "Long Unwinding → Watch PE 🔴";
+  else label = pctChange >= 0 ? "Mild Bullish → Watch CE 🟢" : "Mild Bearish → Watch PE 🔴";
   return isRollover ? `${label} (Rollover)` : label;
 }
 
