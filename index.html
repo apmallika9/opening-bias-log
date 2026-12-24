@@ -978,8 +978,11 @@
       const style = styles[bias.side] || styles.NEUTRAL;
       const score = bias.score ? ` (${bias.score.bull}↑ / ${bias.score.bear}↓)` : "";
       const prem = isNum(bias.suggestedPremium) ? ` (₹${formatNum(bias.suggestedPremium, 1)})` : "";
+      const strBadge = bias.strikeStrength?.label
+        ? ` <span class="badge" style="font-size:11px;padding:1px 6px;vertical-align:middle;">${escapeHtml(bias.strikeStrength.label)}</span>`
+        : "";
       const plan = bias.suggestedStrike
-        ? `<div class="fno-metric">Strike: <strong>${escapeHtml(bias.suggestedStrike)}${prem}</strong> · Entry: ${escapeHtml(bias.entryTrigger || "—")}</div>
+        ? `<div class="fno-metric">Strike: <strong>${escapeHtml(bias.suggestedStrike)}${prem}</strong>${strBadge} · Entry: ${escapeHtml(bias.entryTrigger || "—")}</div>
            <div class="fno-metric">Target: ${escapeHtml(bias.targetZone || "—")} · SL: ${escapeHtml(bias.stopLoss || "—")}</div>`
         : (bias.side === "NEUTRAL" && bias.trigger ? `<div class="fno-metric">${escapeHtml(bias.trigger)}</div>` : "");
       const reason = bias.reason ? `<div class="fno-metric">${escapeHtml(bias.reason)}</div>` : "";
@@ -1154,9 +1157,12 @@
       const emoji = { CE: "🟢", PE: "🔴", NEUTRAL: "🟡" }[side];
       const score = bias.score ? `${bias.score.bull}↑ · ${bias.score.bear}↓` : "";
       const prem = isNum(bias.suggestedPremium) ? ` @ ₹${formatNum(bias.suggestedPremium, 1)}` : "";
+      const strBadge = bias.strikeStrength?.label
+        ? ` <span class="badge" style="font-size:10px;padding:1px 5px;margin-left:4px;">${escapeHtml(bias.strikeStrength.label)}</span>`
+        : "";
       const planHtml = bias.suggestedStrike
         ? `<div class="fnob-plan">
-            <span>Strike <b>${escapeHtml(bias.suggestedStrike)}${prem}</b></span>
+            <span>Strike <b>${escapeHtml(bias.suggestedStrike)}${prem}</b>${strBadge}</span>
             <span>Entry <b>${escapeHtml(bias.entryTrigger || "—")}</b></span>
             <span>Target <b>${escapeHtml(bias.targetZone || "—")}</b></span>
             <span>SL <b>${escapeHtml(bias.stopLoss || "—")}</b></span>

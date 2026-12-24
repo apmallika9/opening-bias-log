@@ -457,6 +457,7 @@
       <div class="manual" id="manual">
         <div class="manual-head">
           <span>Manual order · NIFTY <strong id="man-spot">—</strong> · expiry <span id="man-expiry">—</span></span>
+          <span class="sub" id="strike-strength-badge" style="display:none;padding:2px 7px;border-radius:999px;border:1px solid var(--border);font-size:11px;"></span>
           <span class="sub" id="man-fetched"></span>
         </div>
         <div class="inputs inputs-sm">
@@ -1018,6 +1019,25 @@
         orderPollTimer = null;
       }
     }
+
+    async function refreshStrikeStrengthBadge() {
+      try {
+        const res = await fetch("./market-feed.json", { cache: "no-store" });
+        if (!res.ok) return;
+        const feed = await res.json();
+        const b = feed?.fnoAlert?.nifty?.bias;
+        const el = document.getElementById("strike-strength-badge");
+        if (!el) return;
+        if (b?.strikeStrength?.label && b?.suggestedStrike) {
+          el.textContent = `${b.suggestedStrike} · ${b.strikeStrength.label}`;
+          el.style.display = "inline-block";
+        } else {
+          el.style.display = "none";
+        }
+      } catch { /* ignore */ }
+    }
+    refreshStrikeStrengthBadge();
+    setInterval(refreshStrikeStrengthBadge, 60000);
 
     // ---- Manual order picker: 5 closest PE and 5 closest CE strikes around NIFTY spot ----
     const CHAIN_REFRESH_MS = 10000;

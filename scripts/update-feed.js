@@ -383,6 +383,15 @@ function straddleSignal(strikes, chain, spot, expiry, priorStraddle) {
   const comparable = priorStraddle?.strike === atm && priorStraddle?.value > 0;
   const changePct = comparable ? round2(((value - priorStraddle.value) / priorStraddle.value) * 100) : null;
 
+  const mins = istMinutes();
+  const inOpenWindow = mins >= 9 * 60 + 15 && mins <= 9 * 60 + 20;
+  const openStraddlePrice = priorStraddle?.openStraddlePrice > 0
+    ? priorStraddle.openStraddlePrice
+    : (inOpenWindow ? value : null);
+  const straddleChangeFromOpenPct = openStraddlePrice > 0
+    ? +(((value - openStraddlePrice) / openStraddlePrice) * 100).toFixed(2)
+    : null;
+
   const step = strikes.length > 1 ? strikes[1] - strikes[0] : 50;
   const forward = atm + row.ceLtp - row.peLtp;
   const years = yearsToExpiry(expiry);
@@ -396,7 +405,9 @@ function straddleSignal(strikes, chain, spot, expiry, priorStraddle) {
     ceLtp: round2(row.ceLtp),
     peLtp: round2(row.peLtp),
     value,
+    openStraddlePrice,
     changePct,
+    straddleChangeFromOpenPct,
     pinning: changePct !== null && changePct <= STRADDLE_CRUSH_PCT,
     atmIv: impliedVol(row.ceLtp, forward, atm, years, "CE"),
     callIv,
@@ -427,7 +438,71 @@ function edgeSummary({ futures, heavyweights, straddle }) {
   return `${basis} · ${hw} · ${strad} · ${vwap}`;
 }
 
-function computeBias({ name, spot, maxPain, pcr, pcrDelta, unwinding, callWall, putWall, nearCallWall, nearPutWall, futures, heavyweights, straddle, chain }) {
+export function selectBestStrike({ name, side, spot, chain, expiry, today, straddleChangeFromOpenPct = null }) {
+  const cfg = INDEX_CONFIG[name];
+  const step = cfg.strikeStep;
+  const atmStrike = Math.round(spot / step) * step;
+  const itmStrike = side === "CE" ? atmStrike - step : atmStrike + step;
+
+  const evalCandidate = (strike, isItm) => {
+    const row = chain?.get(strike);
+    const lastPrice = Number(side === "CE" ? row?.ceLtp : row?.peLtp) || 0;
+    const bestBid = Number(side === "CE" ? row?.ceBid : row?.peBid) || 0;
+    const bestAsk = Number(side === "CE" ? row?.ceAsk : row?.peAsk) || 0;
+    const volume = Number(side === "CE" ? row?.ceVol : row?.peVol) || 0;
+    const oi = Number(side === "CE" ? row?.ceOi : row?.peOi) || 0;
+    const spreadPct = lastPrice > 0 && bestAsk > 0 && bestBid >= 0 && bestAsk >= bestBid
+      ? +(((bestAsk - bestBid) / lastPrice) * 100).toFixed(2)
+      : 99;
+    const estDelta = isItm ? 0.60 : 0.50;
+    const expectedOptionMove = +(cfg.trailPts * estDelta).toFixed(1);
+    const tag = isItm ? "1-ITM" : "ATM";
+    const sprTxt = spreadPct < 99 ? `${spreadPct}%` : "n/a";
+    return {
+      strike,
+      isItm,
+      lastPrice,
+      volume,
+      oi,
+      estDelta,
+      spreadPct,
+      expectedOptionMove,
+      label: `${tag} · Δ${estDelta.toFixed(2)} · Spr ${sprTxt} · +₹${expectedOptionMove}`,
+    };
+  };
+
+  const atm = evalCandidate(atmStrike, false);
+  const itm = evalCandidate(itmStrike, true);
+  const isExpiryDay = Boolean(expiry && today && expiry === today);
+  const preferItm = isExpiryDay
+    || (straddleChangeFromOpenPct !== null && straddleChangeFromOpenPct !== undefined && straddleChangeFromOpenPct <= -6);
+
+  let chosen;
+  if (preferItm && itm.spreadPct <= 1.2) {
+    chosen = itm;
+  } else {
+    const liquid = [atm, itm].filter((c) => c.spreadPct <= 1.2);
+    const pool = liquid.length ? liquid : [atm, itm];
+    chosen = pool.reduce((best, cur) => {
+      if (cur.spreadPct < best.spreadPct) return cur;
+      if (cur.spreadPct === best.spreadPct && cur.volume > best.volume) return cur;
+      return best;
+    });
+  }
+
+  return {
+    strike: chosen.strike,
+    premium: chosen.lastPrice > 0 ? round2(chosen.lastPrice) : null,
+    strikeStrength: {
+      estDelta: chosen.estDelta,
+      spreadPct: chosen.spreadPct,
+      expectedOptionMove: chosen.expectedOptionMove,
+      label: chosen.label,
+    },
+  };
+}
+
+function computeBias({ name, spot, maxPain, pcr, pcrDelta, unwinding, callWall, putWall, nearCallWall, nearPutWall, futures, heavyweights, straddle, chain, expiry, today }) {
   const { strikeStep, slPts, triggerBuffer = 0, targetMinPts, targetMaxPts, basisNoisePts = 0 } = INDEX_CONFIG[name];
   const callUnwinding = unwinding?.signal === "UNWINDING" && unwinding.type === "CE";
   const putUnwinding = unwinding?.signal === "UNWINDING" && unwinding.type === "PE";
@@ -473,7 +548,10 @@ function computeBias({ name, spot, maxPain, pcr, pcrDelta, unwinding, callWall, 
   };
 
   if (side === "CE") {
-    const strike = Math.floor(spot / strikeStep) * strikeStep;
+    const picked = selectBestStrike({
+      name, side, spot, chain, expiry, today,
+      straddleChangeFromOpenPct: straddle?.straddleChangeFromOpenPct ?? null,
+    });
     const [t1, t2] = ceEntry
       ? [ceEntry + targetMinPts, ceEntry + targetMaxPts]
       : [nearR + strikeStep, Math.max(callWall?.strike || 0, nearR + 2 * strikeStep)];
@@ -481,15 +559,19 @@ function computeBias({ name, spot, maxPain, pcr, pcrDelta, unwinding, callWall, 
     return {
       ...base,
       label: "CE",
-      suggestedStrike: `${fmtStrike(strike)} CE`,
-      suggestedPremium: chain.get(strike)?.ceLtp ? round2(chain.get(strike).ceLtp) : null,
+      suggestedStrike: `${fmtStrike(picked.strike)} CE`,
+      suggestedPremium: picked.premium,
+      strikeStrength: picked.strikeStrength,
       entryTrigger: `5-min close above ${fmtStrike(ceEntry)}`,
       targetZone: `${fmtStrike(t1)}–${fmtStrike(t2)}`,
       stopLoss: `Index 5-min close below ${fmtStrike(slLevel)}`,
     };
   }
   if (side === "PE") {
-    const strike = Math.ceil(spot / strikeStep) * strikeStep;
+    const picked = selectBestStrike({
+      name, side, spot, chain, expiry, today,
+      straddleChangeFromOpenPct: straddle?.straddleChangeFromOpenPct ?? null,
+    });
     const [t1, t2] = peEntry
       ? [peEntry - targetMinPts, peEntry - targetMaxPts]
       : [nearS - strikeStep, Math.min(putWall?.strike || Infinity, nearS - 2 * strikeStep)];
@@ -497,8 +579,9 @@ function computeBias({ name, spot, maxPain, pcr, pcrDelta, unwinding, callWall, 
     return {
       ...base,
       label: "PE",
-      suggestedStrike: `${fmtStrike(strike)} PE`,
-      suggestedPremium: chain.get(strike)?.peLtp ? round2(chain.get(strike).peLtp) : null,
+      suggestedStrike: `${fmtStrike(picked.strike)} PE`,
+      suggestedPremium: picked.premium,
+      strikeStrength: picked.strikeStrength,
       entryTrigger: `5-min close below ${fmtStrike(peEntry)}`,
       targetZone: `${fmtStrike(t1)}–${fmtStrike(t2)}`,
       stopLoss: `Index 5-min close above ${fmtStrike(slLevel)}`,
@@ -511,6 +594,7 @@ function computeBias({ name, spot, maxPain, pcr, pcrDelta, unwinding, callWall, 
     label: "NEUTRAL / NO TRADE",
     suggestedStrike: "NONE — Stay Flat",
     suggestedPremium: null,
+    strikeStrength: null,
     breakoutStrike: `${fmtStrike(ceBreakout)} CE`,
     breakdownStrike: `${fmtStrike(peBreakdown)} PE`,
     entryTrigger: `${fmtStrike(ceBreakout)} CE only above ${fmtStrike(ceEntry)} | ${fmtStrike(peBreakdown)} PE only below ${fmtStrike(peEntry)}`,
@@ -534,17 +618,28 @@ function buildIndexAlert({ name, instruments, quotes, spot, futRow, prior, heavy
   const chain = new Map();
   for (const row of contracts) {
     const strike = Number(row.strike);
-    if (!chain.has(strike)) chain.set(strike, { ceOi: 0, peOi: 0, ceLtp: 0, peLtp: 0 });
+    if (!chain.has(strike)) {
+      chain.set(strike, { ceOi: 0, peOi: 0, ceLtp: 0, peLtp: 0, ceBid: 0, ceAsk: 0, ceVol: 0, peBid: 0, peAsk: 0, peVol: 0 });
+    }
     const entry = chain.get(strike);
     const q = quotes[`${exchange}:${row.tradingsymbol}`];
     const oi = Number(q?.oi || 0);
     const ltp = Number(q?.last_price || 0);
+    const bestBid = Number(q?.depth?.buy?.[0]?.price || 0);
+    const bestAsk = Number(q?.depth?.sell?.[0]?.price || 0);
+    const vol = Number(q?.volume || 0);
     if (row.instrument_type === "CE") {
       entry.ceOi = oi;
       entry.ceLtp = ltp;
+      entry.ceBid = bestBid;
+      entry.ceAsk = bestAsk;
+      entry.ceVol = vol;
     } else {
       entry.peOi = oi;
       entry.peLtp = ltp;
+      entry.peBid = bestBid;
+      entry.peAsk = bestAsk;
+      entry.peVol = vol;
     }
   }
 
@@ -593,7 +688,7 @@ function buildIndexAlert({ name, instruments, quotes, spot, futRow, prior, heavy
     straddle,
     bias: computeBias({
       name, spot, maxPain, pcr, pcrDelta, unwinding, callWall, putWall, nearCallWall, nearPutWall,
-      futures, heavyweights, straddle, chain,
+      futures, heavyweights, straddle, chain, expiry, today,
     }),
     snapshotDate: today,
     oiMap,
@@ -962,10 +1057,13 @@ function indexRecord(d) {
     callWall: d.callWall?.strike ?? null,
     putWall: d.putWall?.strike ?? null,
     oiActivity: d.oiActivity || d.unwinding?.note || null,
+    // Full per-strike OI ({ "25500": { ce, pe } }) so the replay and later analysis can see the whole chain.
+    oiMap: d.oiMap ?? null,
     bias: b.side ?? null,
     score: b.score ?? null,
     groups: b.groups ?? null,
     suggestedStrike: b.suggestedStrike ?? null,
+    strikeStrength: b.strikeStrength ?? null,
     // Levels for the directional plan only (the flat plan's text holds two triggers), used by simulate-day.
     entryTrigger: b.side === "CE" || b.side === "PE" ? parseHardStopLoss(b.entryTrigger) : null,
     hardStopLoss: b.side === "CE" || b.side === "PE" ? parseHardStopLoss(b.stopLoss) : null,
