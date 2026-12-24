@@ -6,3 +6,4 @@ intraday-history.json
 trading.db
 trading.db-wal
 trading.db-shm
+oi-history-*.json
