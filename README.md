@@ -24,6 +24,7 @@ npm start
 - `GET /health`
 - `GET /market-feed.json`
 - `GET /intraday-history?date=YYYY-MM-DD` (the intraday snapshot log; omit `date` for all kept days)
+- `GET /simulate?date=YYYY-MM-DD&index=ALL&minStrength=3` (replays a stored day; see below)
 - `POST /trigger` with header `x-trigger-secret: <TRIGGER_SECRET>` (add `?force=1` to bypass the time window)
 - `POST /nightly-prep` with the same header
 
@@ -81,6 +82,15 @@ The JSON file below is written by cron runs only, so the 1-minute runs don't rew
 When `GITHUB_TOKEN` is set, the file is synced after every cron run (not the 1-minute runs) through the GitHub Contents API to the `intraday-history` branch (override with `INTRADAY_HISTORY_BRANCH`). Keeping it off `main` avoids a commit to the deploy branch on every run. After a redeploy wipes the disk, the file is restored from that branch on the next run or read.
 
 Read it with `GET /intraday-history?date=2026-12-22` (one IST day) or `GET /intraday-history` (all kept days). The response is `{ ok, date, count, entries }`.
+
+### Day replay & signal simulator (`scripts/simulate-day.js`)
+
+`npm run simulate -- --date=2026-12-24 --index=ALL --minStrength=3` replays one IST day (default: today) through the ENTRY → CONTINUE HOLDING → EXIT state machine in memory. It never touches the live `bias_signals` rows. It prints the event timeline, a trade log, and a summary (total trades, win rate, net index points secured, total peak points available). Add `--json` for the raw result. `GET /simulate` takes the same `date`, `index` (`NIFTY`, `BANKNIFTY`, `SENSEX` or `ALL`) and `minStrength` (1–4) parameters and returns `{ events, trades, summary, byIndex, source, barCount }`.
+
+- **Bars:** the SQLite `intraday_snapshots` rows for the date, in insertion order; otherwise `intraday-history.json`; otherwise `oi-history-<date>.json`. Only 09:15–15:30 IST bars are used, one per minute.
+- **Rules:** a trade opens when one side has at least `minStrength` groups and more than the other side (and the straddle isn't pinning). It records milestones at NIFTY +20 / +35, BANK NIFTY +50 / +90, SENSEX +65 / +120 points from the entry spot. It closes on `HARD_SL_BREACHED`, `TREND_REVERSAL`, `TREND_WEAKENED_NEUTRAL`, or `EOD_SESSION_CLOSE` (15:25 IST or the last bar), checked in that order. A reversal opens the new side on the same bar. As in live trading, no trade opens beyond its own stop.
+- **Levels:** snapshots saved from now on carry the exact entry trigger, hard stop-loss and premium. Older snapshots rebuild them from the stored near walls with the live formula (`levelsSource: "walls"`). Option points are only available when the entry strike's premium exists at entry and exit (always for `oi-history` files, rarely for older snapshots).
+- **oi-history files** cover NIFTY only and have no 4-group score, so strength is a proxy from OI flow, PCR trend, futures vs VWAP with basis, and spot momentum.
 
 ### What each run pulls and sends
 

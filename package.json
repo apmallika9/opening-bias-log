@@ -14,7 +14,8 @@
     "nightly-prep": "node scripts/nightly-prep.js",
     "preopen-movers": "node scripts/preopen-movers.js",
     "preopen-review": "node scripts/preopen-review.js",
-    "oi-history": "node scripts/fetch-kite-oi-history.js"
+    "oi-history": "node scripts/fetch-kite-oi-history.js",
+    "simulate": "node scripts/simulate-day.js"
   },
   "dependencies": {
     "dotenv": "^16.4.7",

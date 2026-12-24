@@ -18,14 +18,14 @@ const INDEX_LABELS = {
   sensex: "SENSEX",
 };
 
-const SCALP_THRESHOLDS = {
+export const SCALP_THRESHOLDS = {
   NIFTY: 25,
   "BANK NIFTY": 60,
   SENSEX: 80,
 };
 
 // Profit milestones (index points from the alert or trigger spot) that trigger a CONTINUE HOLDING line.
-const MILESTONE_THRESHOLDS = {
+export const MILESTONE_THRESHOLDS = {
   NIFTY: { breakevenPts: 20, targetPts: 35 },
   "BANK NIFTY": { breakevenPts: 50, targetPts: 90 },
   SENSEX: { breakevenPts: 65, targetPts: 120 },

@@ -61,7 +61,7 @@ const VIX_QUOTE = "NSE:INDIA VIX";
 // strikeWindow: chain scan around spot; nearWindow: near-wall band; unwindSteps: strikes each side of ATM
 // checked for OI unwinding. SENSEX sets entryBuffer/targetPts so entry, target and SL are fixed offsets
 // from the near wall; the NSE indices keep wall-based targets.
-const INDEX_CONFIG = {
+export const INDEX_CONFIG = {
   NIFTY: {
     title: "NIFTY", spotKey: "NSE:NIFTY 50", exchange: "NFO", strikeStep: 50,
     strikeWindow: 1000, nearWindow: 250, unwindSteps: 3, slOffset: 80,
@@ -971,6 +971,10 @@ function indexRecord(d) {
     score: b.score ?? null,
     groups: b.groups ?? null,
     suggestedStrike: b.suggestedStrike ?? null,
+    // Levels for the directional plan only (the flat plan's text holds two triggers), used by simulate-day.
+    entryTrigger: b.side === "CE" || b.side === "PE" ? parseHardStopLoss(b.entryTrigger) : null,
+    hardStopLoss: b.side === "CE" || b.side === "PE" ? parseHardStopLoss(b.stopLoss) : null,
+    suggestedPremium: b.suggestedPremium ?? null,
     edges: {
       basis: f.basis ?? null,
       basisDelta: f.basisDelta ?? null,
@@ -987,6 +991,13 @@ function indexRecord(d) {
 }
 
 /* ---------- Intraday signal events: one-line ENTRY / CONTINUE HOLDING / EXIT alerts ---------- */
+
+function parseHardStopLoss(stopLossText) {
+  const matches = String(stopLossText || "").match(/[\d,]+(?:\.\d+)?/g);
+  if (!matches?.length) return null;
+  const n = Number(matches[matches.length - 1].replace(/,/g, ""));
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
 
 // Indices evaluated on every intraday run: [alert key, display label].
 const GATE_INDICES = [
@@ -1017,7 +1028,7 @@ function signalDetails(d, alert) {
 
 // Rows for evaluateIntradaySignals. An index without a live spot is left out, so missing data never closes a signal.
 function intradayEvaluationRows(alert) {
-  return GATE_INDICES.filter(([key]) => Number(alert?.[key]?.spot) > 0).map(([key, label]) => {
+  return GATE_INDICES.map(([key, label]) => {
     const d = alert?.[key];
     const b = d?.bias || {};
     return {
@@ -1214,7 +1225,6 @@ export function runUpdateFeed(options = {}) {
 
 async function runUpdateFeedOnce(options = {}) {
   const dryRun = Boolean(options.dryRun);
-  const force = Boolean(options.force);
   // 1-minute in-trade runs only re-evaluate the option chain and signals; news, pre-open tracking and the
   // GitHub snapshot archive stay on the 5-minute cron.
   const inTrade = options.reason === "IN_TRADE_1M";

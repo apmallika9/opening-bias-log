@@ -34,6 +34,7 @@ import {
 import { startPositionWatcher } from "./position-watcher.js";
 import { getSignalPerformance, normalizeIndexFilter, signalCsvLines } from "./signal-tracker.js";
 import { deleteJournal, getDb, getDbStats, listJournal, upsertJournal } from "./db.js";
+import { simulateDay } from "./simulate-day.js";
 
 dotenv.config();
 
@@ -223,6 +224,21 @@ const server = http.createServer(async (req, res) => {
 
     const limit = Math.min(Math.max(Number(q.get("limit")) || 50, 1), 5000);
     send(res, 200, getSignalPerformance({ limit, ...filters }));
+    return;
+  }
+
+  if (req.method === "GET" && url.pathname === "/simulate") {
+    const q = url.searchParams;
+    try {
+      const result = simulateDay({
+        date: q.get("date") || undefined,
+        index: q.get("index") || "ALL",
+        minStrength: q.get("minStrength") ?? 3,
+      });
+      send(res, result.ok ? 200 : 400, result);
+    } catch (err) {
+      send(res, 500, { ok: false, error: err.message });
+    }
     return;
   }
 

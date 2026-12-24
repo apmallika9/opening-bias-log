@@ -468,6 +468,19 @@ export function readSnapshots({ date } = {}) {
   return rows.map((r) => { try { return JSON.parse(r.payload_json); } catch { return null; } }).filter(Boolean);
 }
 
+// Full rows for one IST day in insertion order. time_ist is a 12-hour label ("01:05 pm"), so it can't be sorted as text.
+export function readSnapshotRowsForDate(date) {
+  if (!getDb()) return null;
+  return db.prepare("SELECT * FROM intraday_snapshots WHERE date_ist = ? ORDER BY id ASC").all(date).map((r) => ({
+    id: r.id,
+    dateIst: r.date_ist,
+    timeIst: r.time_ist,
+    phase: r.phase,
+    vix: r.vix,
+    payload: parseJsonOrNull(r.payload_json),
+  }));
+}
+
 /* ---------- journal_logs ---------- */
 
 function rowToJournal(r) {
