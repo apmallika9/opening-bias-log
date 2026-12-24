@@ -15,6 +15,7 @@ import { fetchRssHeadlines } from "./rss.js";
 import { quoteDate } from "./preopen-movers.js";
 import { ROOT, commitFeedToGithub, getRepoFile, putRepoFile, readFeed, writeFeed } from "./feed-store.js";
 import { INDEX_CONFIG } from "./index-config.js";
+import { buildPriceStructure, isPriceStructureFresh, priceStructureLines } from "./price-structure.js";
 import { evaluateIntradaySignals, getOpenSignals } from "./signal-tracker.js";
 import { insertSnapshot, readSnapshots } from "./db.js";
 import {
@@ -914,6 +915,8 @@ function buildSnapshotHtml(feed) {
         lines.push("📉 <b>Pre-Open Top 5 Losers</b>", ...preOpen.losers.map(fmtMover), "");
       }
     }
+    const structure = priceStructureLines(feed.priceStructure, { esc, fmt: (n) => fmtNum(n, 1) });
+    if (structure.length) lines.push("🧭 <b>Price Structure (PDH / PDL)</b>", ...structure, "");
     const cues = giftCues(feed.news);
     if (cues) lines.push("🌐 <b>Cues</b>", cues, "");
   }
@@ -1349,6 +1352,15 @@ async function runUpdateFeedOnce(options = {}) {
     }
   }
   const keepReview = existing.fnoAlert?.preOpenReview?.date === today ? existing.fnoAlert.preOpenReview : null;
+
+  let priceStructure = existing.priceStructure || null;
+  if (!isPriceStructureFresh(priceStructure)) {
+    try {
+      priceStructure = await buildPriceStructure(await getKiteSession());
+    } catch (err) {
+      console.warn(`Price structure skipped: ${err.message}`);
+    }
+  }
   const fnoWithPreOpen = fnoAlert ? { ...fnoAlert } : null;
   if (fnoWithPreOpen) {
     if (keepPreOpen) fnoWithPreOpen.preOpenMovers = keepPreOpen;
@@ -1364,6 +1376,7 @@ async function runUpdateFeedOnce(options = {}) {
     fnoAlert: stripInternal(fnoWithPreOpen),
   };
   if (existing.nightlyPrep) output.nightlyPrep = existing.nightlyPrep;
+  if (priceStructure) output.priceStructure = priceStructure;
 
   const feedJson = writeFeed(output);
 

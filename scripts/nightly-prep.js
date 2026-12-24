@@ -6,6 +6,7 @@ import { fetchQuotes, loadNfoInstruments } from "./kite-data.js";
 import { fetchRssHeadlines } from "./rss.js";
 import { commitFeedToGithub, readFeed, writeFeed } from "./feed-store.js";
 import { PAGE_URL, esc, fmtNum, istTimeLabel, round2, sendTelegramMessages, signedPct, signedPts } from "./format.js";
+import { buildPriceStructure, priceStructureLines } from "./price-structure.js";
 
 dotenv.config();
 
@@ -267,20 +268,30 @@ export async function runNightlyPrep(options = {}) {
     oiMap,
   };
 
-  const feedJson = writeFeed({ ...existing, nightlyPrep });
+  let priceStructure = existing.priceStructure || null;
+  try {
+    priceStructure = await buildPriceStructure(session);
+  } catch (err) {
+    console.warn(`Price structure skipped: ${err.message}`);
+  }
+
+  const feedJson = writeFeed({ ...existing, nightlyPrep, ...(priceStructure ? { priceStructure } : {}) });
   const result = {
     dryRun,
     gainers: gainers.length,
     losers: losers.length,
     participantOi: Boolean(participantOi),
     news: stocksInNews.length,
+    priceStructure: priceStructure
+      ? Object.fromEntries(Object.entries(priceStructure.indices).map(([k, v]) => [k, v?.structureTag ?? null]))
+      : null,
     telegram: null,
     github: null,
   };
 
   if (!dryRun) {
     try {
-      result.telegram = await sendTelegramMessages([buildNightlyHtml(nightlyPrep)]);
+      result.telegram = await sendTelegramMessages([buildNightlyHtml(nightlyPrep, priceStructure)]);
     } catch (err) {
       result.telegram = { error: err.message };
       console.warn(`Telegram nightly wrap failed: ${err.message}`);
@@ -293,18 +304,20 @@ export async function runNightlyPrep(options = {}) {
     }
   }
 
-  return { nightlyPrep, result };
+  return { nightlyPrep, priceStructure, result };
 }
 
 function moverLine(row, idx) {
   return `${idx + 1}. <b>${esc(row.symbol)}</b> ${signedPct(row.changePct)} · ₹${fmtNum(row.last, 1)} · ${esc(row.buildup)}`;
 }
 
-export function buildNightlyHtml(prep) {
+export function buildNightlyHtml(prep, priceStructure = null) {
+  const structure = priceStructureLines(priceStructure, { esc, fmt: (n) => fmtNum(n, 1) });
   const lines = [
     "<b>🌙 NIGHTLY F&amp;O PREP</b>",
     esc(prep.istTime),
     "",
+    ...(structure.length ? ["<b>🧭 PRICE STRUCTURE (PDH / PDL)</b>", ...structure, ""] : []),
     "<b>🚀 Top 5 F&amp;O Gainers</b>",
     ...(prep.gainers.length ? prep.gainers.map(moverLine) : ["—"]),
     "",
@@ -360,10 +373,10 @@ if (isDirectRun) {
 
   const run = remoteUrl && !local && !dryRun
     ? triggerRemote(remoteUrl)
-    : runNightlyPrep({ dryRun }).then(({ nightlyPrep, result }) => {
+    : runNightlyPrep({ dryRun }).then(({ nightlyPrep, priceStructure, result }) => {
       if (dryRun) {
         console.log("--- Telegram nightly preview (not sent) ---");
-        console.log(buildNightlyHtml(nightlyPrep));
+        console.log(buildNightlyHtml(nightlyPrep, priceStructure));
         console.log("-------------------------------------------");
       }
       console.log(JSON.stringify(result, null, 2));

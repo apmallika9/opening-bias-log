@@ -401,6 +401,19 @@
       font-size: 0.88rem;
       color: var(--muted);
     }
+    .structure-banner {
+      border: 1px solid var(--warn);
+      border-left-width: 5px;
+      background: rgba(245, 158, 11, 0.08);
+      border-radius: 10px;
+      padding: 12px 16px;
+      margin-bottom: 16px;
+    }
+    .structure-banner h2 { font-size: 0.95rem; margin-bottom: 6px; }
+    .structure-row { font-size: 0.88rem; margin-top: 4px; }
+    .structure-row b { color: var(--text); }
+    .structure-bear { color: #f87171; }
+    .structure-bull { color: var(--ok); }
   </style>
 </head>
 <body>
@@ -411,6 +424,7 @@
       <a href="./performance.html">📊 Signal Performance</a>
       <a href="./simulator.html">⏪ Replay Simulator</a>
     </nav>
+    <section class="structure-banner" id="structure-banner" hidden></section>
     <header>
       <div>
         <span class="pill">Opening Bias Guardrail</span>
@@ -1060,16 +1074,63 @@
       return "";
     }
 
+    const STRUCTURE_KEYS = { "NIFTY": "NIFTY", "BANK NIFTY": "BANKNIFTY", "SENSEX": "SENSEX" };
+    const BEARISH_TAGS = ["BEARISH_INSIDE_CONTINUATION", "DOWNTREND_LH_LL"];
+    const BULLISH_TAGS = ["BULLISH_INSIDE_CONTINUATION", "UPTREND_HH_HL"];
+
+    function structureFor(title, feed = lastFnoFeed) {
+      return feed?.priceStructure?.indices?.[STRUCTURE_KEYS[title]] || null;
+    }
+
+    function structureToneClass(tag) {
+      if (BEARISH_TAGS.includes(tag)) return "structure-bear";
+      if (BULLISH_TAGS.includes(tag)) return "structure-bull";
+      return "";
+    }
+
+    function renderStructureMetric(title) {
+      const s = structureFor(title);
+      if (!s) return "";
+      const tag = s.structureTag && s.structureTag !== "NONE"
+        ? ` · <span class="${structureToneClass(s.structureTag)}">${escapeHtml(s.structureTag.replace(/_/g, " "))}</span>`
+        : "";
+      return `<div class="fno-metric">PDH: <strong>${formatNum(s.pdh, 1)}</strong> · PDL: <strong>${formatNum(s.pdl, 1)}</strong> · PDC: <strong>${formatNum(s.pdc, 1)}</strong>${tag}</div>`;
+    }
+
+    // Shown before 09:30 IST only, and only for the latest completed session (pdDate before today, within 5 days).
+    function renderStructureBanner(feed) {
+      const el = document.getElementById("structure-banner");
+      if (!el) return;
+      const ps = feed?.priceStructure;
+      const todayIso = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date());
+      const rows = Object.keys(STRUCTURE_KEYS)
+        .map((title) => [title, structureFor(title, feed)])
+        .filter(([, s]) => s?.guardrailNote && s.pdDate < todayIso
+          && (Date.parse(todayIso) - Date.parse(s.pdDate)) / 86400000 <= 5);
+      if (!ps || istClock().mins >= 9 * 60 + 30 || !rows.length) {
+        el.hidden = true;
+        return;
+      }
+      el.innerHTML = `
+        <h2>🧭 Higher-Timeframe Guardrail · prior session ${escapeHtml(rows[0][1].pdDate)}</h2>
+        ${rows.map(([title, s]) => `
+          <div class="structure-row ${structureToneClass(s.structureTag)}">
+            <b>${title}</b> PDH ${formatNum(s.pdh, 1)} · PDL ${formatNum(s.pdl, 1)} — ${escapeHtml(s.guardrailNote)}
+          </div>`).join("")}`;
+      el.hidden = false;
+    }
+
     function renderIndexCard(title, data) {
       if (fnoLayout === "B") return renderIndexCardB(title, data);
       if (!data) {
-        return `<div class="fno-index"><h3>${title}</h3><p class="sub">No option-chain snapshot yet.</p></div>`;
+        return `<div class="fno-index"><h3>${title}</h3><p class="sub">No option-chain snapshot yet.</p>${renderStructureMetric(title)}</div>`;
       }
       return `
         <div class="fno-index">
           <h3>${title} · Exp ${escapeHtml(data.expiry || "—")}</h3>
           ${renderBiasBadge(data.bias)}
           <div class="fno-metric">Spot: <strong>${formatNum(data.spot)}</strong> · Max Pain: <strong>${escapeHtml(String(data.maxPain ?? "—"))}</strong> (${signedInt(data.maxPainDistance)} pts)</div>
+          ${renderStructureMetric(title)}
           <div class="fno-metric">PCR: <strong>${formatNum(data.pcr)}</strong> · 5m Δ: <strong>${signedDelta(data.pcrDelta)}</strong></div>
           <div class="fno-metric">Near: <strong>R ${escapeHtml(String(data.nearCallWall?.strike ?? "—"))} · S ${escapeHtml(String(data.nearPutWall?.strike ?? "—"))}</strong></div>
           <div class="fno-metric">Call Wall (Resistance): <strong>${escapeHtml(wallLabel(data.callWall))}</strong></div>
@@ -1150,7 +1211,7 @@
 
     function renderIndexCardB(title, data) {
       if (!data) {
-        return `<div class="fnob-card"><div class="fnob-title">${title}</div><p class="sub">No option-chain snapshot yet.</p></div>`;
+        return `<div class="fnob-card"><div class="fnob-title">${title}</div><p class="sub">No option-chain snapshot yet.</p>${renderStructureMetric(title)}</div>`;
       }
       const bias = data.bias || {};
       const side = ["CE", "PE"].includes(bias.side) ? bias.side : "NEUTRAL";
@@ -1183,6 +1244,12 @@
         kpi("Outer Walls", `R ${escapeHtml(String(data.callWall?.strike ?? "—"))} · S ${escapeHtml(String(data.putWall?.strike ?? "—"))}`,
           `OI ${formatOi(data.callWall?.oi)} / ${formatOi(data.putWall?.oi)}`),
       ];
+      const pd = structureFor(title);
+      if (pd) {
+        kpis.push(kpi("PDH / PDL", `${formatNum(pd.pdh, 1)} / ${formatNum(pd.pdl, 1)}`,
+          pd.structureTag && pd.structureTag !== "NONE" ? escapeHtml(pd.structureTag.replace(/_/g, " ")) : `PDC ${formatNum(pd.pdc, 1)}`,
+          structureToneClass(pd.structureTag)));
+      }
 
       const pills = [];
       const pill = (label, value, cls = "") => `<span class="fnob-pill ${cls}">${label} <b>${value}</b></span>`;
@@ -1452,6 +1519,7 @@
 
     function renderFnoBanner(feed) {
       lastFnoFeed = feed;
+      renderStructureBanner(feed);
       renderCronSchedule(feed);
       renderMoversCard(feed);
       const alert = feed?.fnoAlert;

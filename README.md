@@ -173,6 +173,18 @@ It saves the result as `fnoAlert.preOpenReview`, shows it in the Movers card, an
 
 `npm run nightly-prep` quotes the current-month futures of every F&O stock, keeps the 120 most liquid, and ranks the top 5 gainers and losers versus the previous close. Each mover is tagged Long Buildup · CE, Short Covering · CE, Short Buildup · PE, or Long Unwinding · PE. The tags compare against the previous night's stored OI. On the first night, which has no stored OI yet, they are estimated from the day's OI range. "Stocks in News" headlines are added from Google News RSS, the result is saved as `nightlyPrep` in `market-feed.json`, and the wrap is sent to Telegram. When `FEED_SERVER_URL` is set the script calls the web service's `/nightly-prep`; pass `--local` to run it in-process instead.
 
+### Prior-day high / low and price structure (`scripts/price-structure.js`)
+
+Nightly prep and the feed update read the last completed daily candles for NIFTY 50 (`256265`), NIFTY BANK (`260105`) and SENSEX (`265`) from Kite Historical (`day` interval; needs the historical-data add-on). Today's candle counts only after 15:30 IST. For each index, `market-feed.json` gets `priceStructure.indices.<NAME>` with `pdh`, `pdl`, `pdc`, the session before it (`prev2High`, `prev2Low`, `prev2ChangePct`), a `structureTag`, and a `guardrailNote`. The rules are checked in this order:
+
+- `BEARISH_INSIDE_CONTINUATION`: the session before fell at least 0.6%, and the prior day was inside it (`pdh < prev2High`, `pdl >= prev2Low`).
+- `BULLISH_INSIDE_CONTINUATION`: the session before rose at least 0.6%, and the prior day held inside it (`pdl > prev2Low`, `pdh <= prev2High`).
+- `DOWNTREND_LH_LL`: lower high and lower low.
+- `UPTREND_HH_HL`: higher high and higher low.
+- `NONE`: anything else (no guardrail note).
+
+The feed update recomputes it once in the morning and once after the close, and a failed fetch is retried every 30 minutes. The notes are added to the 9:02 PM nightly prep and the pre-market Telegram summary. `index.html` and `watch.html` show the notes in a banner before 09:30 IST, and show PDH / PDL in every index card (`index.html`) or in a strip under the header (`watch.html`).
+
 ### Environment variables
 
 | Name | Purpose |

@@ -280,6 +280,20 @@
     .history strong { color: var(--text); }
     .alerts div { font-size: 0.86rem; color: var(--muted); margin-bottom: 4px; }
     .alerts strong { color: var(--text); }
+    .structure-banner {
+      border: 1px solid var(--warn);
+      border-left-width: 5px;
+      background: rgba(245, 158, 11, 0.08);
+      border-radius: 10px;
+      padding: 12px 16px;
+      margin-bottom: 16px;
+    }
+    .structure-banner h2 { font-size: 0.95rem; margin-bottom: 6px; }
+    .structure-row { font-size: 0.88rem; margin-top: 4px; }
+    .structure-bear { color: #f87171; }
+    .structure-bull { color: var(--ok); }
+    .pdh-strip { display: flex; flex-wrap: wrap; gap: 8px 18px; font-size: 0.86rem; margin: 0 0 14px; }
+    .pdh-strip strong { color: var(--text); }
   </style>
 </head>
 <body>
@@ -290,12 +304,14 @@
       <a href="./performance.html">📊 Signal Performance</a>
       <a href="./simulator.html">⏪ Replay Simulator</a>
     </nav>
+    <section class="structure-banner" id="structure-banner" hidden></section>
     <header>
       <div>
         <h1>NIFTY 50 &amp; SENSEX Live Watch</h1>
         <p class="sub">Live spot vs your Watch Above / Below levels · alerts within ±<span id="proximity">10</span> pts</p>
       </div>
     </header>
+    <div class="pdh-strip sub" id="pdh-strip" hidden></div>
 
     <section class="ticker">
       <div class="ticker-grid">
@@ -1020,11 +1036,47 @@
       }
     }
 
-    async function refreshStrikeStrengthBadge() {
+    const STRUCTURE_TITLES = { NIFTY: "NIFTY", BANKNIFTY: "BANK NIFTY", SENSEX: "SENSEX" };
+
+    function structureToneClass(tag) {
+      if (tag === "BEARISH_INSIDE_CONTINUATION" || tag === "DOWNTREND_LH_LL") return "structure-bear";
+      if (tag === "BULLISH_INSIDE_CONTINUATION" || tag === "UPTREND_HH_HL") return "structure-bull";
+      return "";
+    }
+
+    // PDH / PDL strip is always shown; the guardrail banner only before 09:30 IST for the latest completed session.
+    function renderPriceStructure(feed) {
+      const indices = feed?.priceStructure?.indices || {};
+      const entries = Object.keys(STRUCTURE_TITLES).map((k) => [k, indices[k]]).filter(([, s]) => s);
+      const strip = document.getElementById("pdh-strip");
+      const banner = document.getElementById("structure-banner");
+      if (strip) {
+        strip.innerHTML = entries.map(([k, s]) => `<span><strong>${STRUCTURE_TITLES[k]}</strong> PDH <strong>${fmt(s.pdh, 1)}</strong> · PDL <strong>${fmt(s.pdl, 1)}</strong>${
+          s.structureTag && s.structureTag !== "NONE" ? ` · <span class="${structureToneClass(s.structureTag)}">${escapeHtml(s.structureTag.replace(/_/g, " "))}</span>` : ""}</span>`).join("");
+        strip.hidden = !entries.length;
+      }
+      if (!banner) return;
+      const now = new Date();
+      const todayIso = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(now);
+      const [h, m] = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit", hour12: false })
+        .format(now).split(":").map(Number);
+      const rows = entries.filter(([, s]) => s.guardrailNote && s.pdDate < todayIso
+        && (Date.parse(todayIso) - Date.parse(s.pdDate)) / 86400000 <= 5);
+      if ((h % 24) * 60 + m >= 9 * 60 + 30 || !rows.length) {
+        banner.hidden = true;
+        return;
+      }
+      banner.innerHTML = `<h2>🧭 Higher-Timeframe Guardrail · prior session ${escapeHtml(rows[0][1].pdDate)}</h2>${
+        rows.map(([k, s]) => `<div class="structure-row ${structureToneClass(s.structureTag)}"><strong>${STRUCTURE_TITLES[k]}</strong> PDH ${fmt(s.pdh, 1)} · PDL ${fmt(s.pdl, 1)} — ${escapeHtml(s.guardrailNote)}</div>`).join("")}`;
+      banner.hidden = false;
+    }
+
+    async function refreshFeedExtras() {
       try {
         const res = await fetch("./market-feed.json", { cache: "no-store" });
         if (!res.ok) return;
         const feed = await res.json();
+        renderPriceStructure(feed);
         const b = feed?.fnoAlert?.nifty?.bias;
         const el = document.getElementById("strike-strength-badge");
         if (!el) return;
@@ -1036,8 +1088,8 @@
         }
       } catch { /* ignore */ }
     }
-    refreshStrikeStrengthBadge();
-    setInterval(refreshStrikeStrengthBadge, 60000);
+    refreshFeedExtras();
+    setInterval(refreshFeedExtras, 60000);
 
     // ---- Manual order picker: 5 closest PE and 5 closest CE strikes around NIFTY spot ----
     const CHAIN_REFRESH_MS = 10000;
