@@ -1,0 +1,526 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Historical Day Replay &amp; Strategy Simulator</title>
+  <style>
+    :root {
+      --bg: #070d16;
+      --card: #0e1726;
+      --card-2: #132033;
+      --text: #f5f7fa;
+      --muted: #a6b3c7;
+      --accent: #ff6a00;
+      --accent-hover: #ff8229;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --bad: #f87171;
+      --border: rgba(255, 255, 255, 0.11);
+      color-scheme: dark;
+    }
+    body.light {
+      --bg: #f4f6fa;
+      --card: #ffffff;
+      --card-2: #eef2f8;
+      --text: #0f172a;
+      --muted: #52607a;
+      --accent: #e25d00;
+      --accent-hover: #c94f00;
+      --ok: #15803d;
+      --warn: #b45309;
+      --bad: #dc2626;
+      --border: rgba(15, 23, 42, 0.12);
+      color-scheme: light;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.55;
+      padding: 24px 16px 64px;
+    }
+    .wrap { max-width: 1280px; margin: 0 auto; }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 20px;
+      padding-bottom: 14px;
+      border-bottom: 1px solid var(--border);
+    }
+    h1 { font-size: 1.5rem; }
+    h2 { font-size: 1.05rem; margin-bottom: 12px; }
+    .sub { color: var(--muted); font-size: 0.9rem; max-width: 760px; }
+    .pill {
+      display: inline-block;
+      font-size: 0.78rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--accent);
+    }
+    .topnav { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 16px; }
+    .topnav a {
+      padding: 6px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--card-2);
+      color: var(--text);
+      font-size: 0.85rem;
+      font-weight: 600;
+      text-decoration: none;
+    }
+    .topnav a:hover { border-color: var(--accent); }
+    .topnav a.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+    button, select, input[type="number"] {
+      background: var(--card-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      padding: 8px 12px;
+      border-radius: 8px;
+      font-size: 0.88rem;
+      font-weight: 600;
+      font-family: inherit;
+    }
+    input[type="number"] { width: 100px; }
+    button { cursor: pointer; }
+    button:hover, select:hover, input[type="number"]:hover { border-color: var(--accent); }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    .btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+    .btn-primary:hover { background: var(--accent-hover); }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 18px 20px;
+      margin-bottom: 20px;
+    }
+    .filters { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end; }
+    .filters label { display: flex; flex-direction: column; gap: 4px; font-size: 0.78rem; color: var(--muted); font-weight: 600; }
+    .controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 16px; }
+    .clock { margin-left: auto; font-size: 1.1rem; font-weight: 800; font-variant-numeric: tabular-nums; }
+    .clock .range { color: var(--muted); font-size: 0.85rem; font-weight: 600; margin-left: 10px; }
+    .progress { height: 6px; background: var(--card-2); border-radius: 6px; margin-top: 14px; overflow: hidden; }
+    #bar { height: 100%; width: 0; background: var(--accent); transition: width 0.25s linear; }
+    .spots { display: flex; flex-wrap: wrap; gap: 16px; margin-top: 12px; font-size: 0.88rem; }
+    .spots strong { font-variant-numeric: tabular-nums; }
+    .status-line { margin-top: 12px; font-size: 0.82rem; color: var(--muted); }
+    .hint { margin-top: 6px; font-size: 0.78rem; color: var(--muted); }
+    .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin-bottom: 20px; }
+    .kpi {
+      background: linear-gradient(135deg, rgba(255, 106, 0, 0.12), var(--card));
+      border: 1px solid rgba(255, 106, 0, 0.35);
+      border-radius: 12px;
+      padding: 14px 16px;
+    }
+    .kpi .label { font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); font-weight: 700; }
+    .kpi .value { font-size: 1.7rem; font-weight: 800; margin-top: 4px; font-variant-numeric: tabular-nums; }
+    .kpi .hint { font-size: 0.78rem; color: var(--muted); margin-top: 0; }
+    .workspace { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr); gap: 16px; align-items: start; }
+    @media (max-width: 900px) { .workspace { grid-template-columns: 1fr; } }
+    .alerts { max-height: 540px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }
+    .ev {
+      display: grid;
+      grid-template-columns: 56px 1fr;
+      gap: 10px;
+      padding: 8px 10px;
+      border-radius: 8px;
+      background: var(--card-2);
+      border-left: 3px solid var(--muted);
+      font-size: 0.86rem;
+    }
+    .ev-time { color: var(--muted); font-weight: 700; font-variant-numeric: tabular-nums; }
+    .ev-entry { border-left-color: var(--ok); }
+    .ev-hold { border-left-color: var(--warn); }
+    .ev-exit-loss { border-left-color: var(--bad); }
+    .ev-exit-win { border-left-color: #3b82f6; }
+    .table-wrap { overflow-x: auto; max-height: 540px; overflow-y: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.84rem; white-space: nowrap; }
+    th, td { padding: 8px 10px; text-align: left; border-bottom: 1px solid var(--border); }
+    th { color: var(--muted); font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.05em; position: sticky; top: 0; background: var(--card); }
+    td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+    tbody tr:hover { background: rgba(255, 255, 255, 0.03); }
+    body.light tbody tr:hover { background: rgba(15, 23, 42, 0.04); }
+    .pos { color: var(--ok); font-weight: 700; }
+    .neg { color: var(--bad); font-weight: 700; }
+    .muted { color: var(--muted); font-size: 0.78rem; }
+    .tag { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 0.72rem; font-weight: 700; }
+    .tag-ce { background: rgba(16, 185, 129, 0.15); color: #10b981; border: 1px solid rgba(16, 185, 129, 0.4); }
+    .tag-pe { background: rgba(239, 68, 68, 0.15); color: #ef4444; border: 1px solid rgba(239, 68, 68, 0.4); }
+    .tag-open { background: rgba(245, 158, 11, 0.15); color: var(--warn); border: 1px solid rgba(245, 158, 11, 0.4); }
+    .tag-closed { background: rgba(166, 179, 199, 0.12); color: var(--muted); border: 1px solid var(--border); }
+    .empty { text-align: center; color: var(--muted); padding: 28px 0; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <nav class="topnav">
+      <a href="./">📓 Bias Log</a>
+      <a href="./watch.html">📡 Live Watch</a>
+      <a href="./performance.html">📊 Signal Performance</a>
+      <a href="./simulator.html" class="active">⏪ Replay Simulator</a>
+    </nav>
+    <header>
+      <div>
+        <span class="pill">Replay</span>
+        <h1>Historical Day Replay &amp; Strategy Simulator</h1>
+        <p class="sub">Replays stored intraday bars through the same ENTRY → CONTINUE HOLDING → EXIT rules as the live alerts. Nothing is sent to Telegram and no live signal rows change.</p>
+      </div>
+      <button id="theme" type="button">🌓 Light</button>
+    </header>
+
+    <section class="card">
+      <div class="filters">
+        <label>Date <select id="date"></select></label>
+        <label>Index
+          <select id="index">
+            <option value="ALL">ALL</option>
+            <option value="NIFTY">NIFTY</option>
+            <option value="BANKNIFTY">BANKNIFTY</option>
+            <option value="SENSEX">SENSEX</option>
+          </select>
+        </label>
+        <label>Min Strength
+          <select id="strength">
+            <option value="3">3/4</option>
+            <option value="4">4/4</option>
+          </select>
+        </label>
+        <label>Nifty SL Pts <input id="slPts" type="number" min="0" step="5" value="80" /></label>
+        <label>Trail Milestone Pts <input id="trailPts" type="number" min="0" step="5" value="20" /></label>
+      </div>
+
+      <div class="controls">
+        <button id="runFull" class="btn-primary" type="button">⏩ Run Full Day</button>
+        <button id="play" type="button">▶ Play Step-by-Step</button>
+        <button id="step" type="button">⏭ Step +1 Bar</button>
+        <button id="reset" type="button">↺ Reset</button>
+        <div class="clock"><span id="clock">— IST</span><span class="range">09:15 → 15:30 IST</span></div>
+      </div>
+      <div class="progress"><div id="bar"></div></div>
+      <div class="spots" id="spots"></div>
+      <div class="status-line" id="status">Loading…</div>
+      <div class="hint">Trail: once a trade's profit reaches the trail points, its stop moves to the entry spot. Nifty SL Pts sets a fixed stop from the entry spot for NIFTY. Set either to 0 to turn it off.</div>
+    </section>
+
+    <section class="kpis">
+      <div class="kpi"><div class="label">Simulated Trades</div><div class="value" id="kTrades">—</div><div class="hint" id="kTradesHint"></div></div>
+      <div class="kpi"><div class="label">Win Rate %</div><div class="value" id="kWin">—</div><div class="hint" id="kWinHint"></div></div>
+      <div class="kpi"><div class="label">Net Index Points Secured</div><div class="value" id="kNet">—</div><div class="hint">closed trades</div></div>
+      <div class="kpi"><div class="label">Peak Points Available (MFE)</div><div class="value" id="kPeak">—</div><div class="hint">best excursion so far</div></div>
+    </section>
+
+    <section class="workspace">
+      <div class="card">
+        <h2>Simulated Telegram Alert Stream</h2>
+        <div id="alerts" class="alerts"><div class="empty">Loading…</div></div>
+      </div>
+      <div class="card">
+        <h2>Trade-by-Trade Scorecard</h2>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Index &amp; Strike</th>
+                <th>Entry → Exit Time</th>
+                <th class="num">Entry → Exit Spot</th>
+                <th class="num">Secured Pts</th>
+                <th class="num">Peak Pts (MFE)</th>
+                <th>Exit Reason</th>
+              </tr>
+            </thead>
+            <tbody id="trades"><tr><td colspan="6" class="empty">No trades yet.</td></tr></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+    const THEME_KEY = "obl-sim-theme";
+    const TICK_MS = 300;
+    const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+    const INDEX_VALUES = ["ALL", "NIFTY", "BANKNIFTY", "SENSEX"];
+    const LABEL = { NIFTY: "NIFTY", BANKNIFTY: "BANK NIFTY", SENSEX: "SENSEX" };
+
+    const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+    const round1 = (v) => Math.round(v * 10) / 10;
+    const fmt = (v, digits = 1) => (v === null || v === undefined || v === "" ? "—"
+      : Number(v).toLocaleString("en-IN", { maximumFractionDigits: digits }));
+    const signed = (v) => {
+      if (v === null || v === undefined) return "—";
+      const n = Number(v);
+      return `${n > 0 ? "+" : ""}${n.toLocaleString("en-IN", { maximumFractionDigits: 1 })}`;
+    };
+    const cls = (v) => (v > 0 ? "pos" : v < 0 ? "neg" : "");
+
+    let data = null;   // last /simulate response
+    let cursor = -1;   // index of the last bar shown; -1 = before the open
+    let timer = null;
+    let seq = 0;       // guards against out-of-order responses
+
+    const bars = () => data?.bars || [];
+    const cutoffTime = () => (cursor >= 0 && bars()[cursor] ? bars()[cursor].timeIst : null);
+
+    function currentParams() {
+      const p = new URLSearchParams({
+        index: $("index").value,
+        minStrength: $("strength").value,
+        slPts: $("slPts").value || "0",
+        trailPts: $("trailPts").value || "0",
+      });
+      if ($("date").value) p.set("date", $("date").value);
+      return p.toString();
+    }
+
+    function statusText(d) {
+      const parts = [`${d.date}`, `source: ${d.source}`, `${d.barCount} bars${d.barCount ? ` (${d.firstBarIst}–${d.lastBarIst})` : ""}`,
+        `${d.events.length} alerts`, `${d.trades.length} trades`];
+      if (!d.barCount) parts.push("no stored bars for this date, pick another");
+      if (d.note) parts.push(d.note);
+      return parts.join(" · ");
+    }
+
+    function fillDates(d) {
+      const sel = $("date");
+      const dates = d.availableDates?.length ? [...d.availableDates] : [d.date];
+      if (!dates.includes(d.date)) dates.unshift(d.date);
+      const sig = dates.join(",");
+      if (sel.dataset.sig !== sig) {
+        sel.innerHTML = dates.map((x) => `<option value="${x}">${x}</option>`).join("");
+        sel.dataset.sig = sig;
+      }
+      sel.value = d.date;
+    }
+
+    async function load() {
+      const mine = ++seq;
+      stopPlay();
+      cursor = -1;
+      const query = currentParams();
+      history.replaceState(null, "", `?${query}`);
+      $("status").textContent = "Loading…";
+      try {
+        const res = await fetch(`/simulate?${query}`, { cache: "no-store" });
+        const json = await res.json();
+        if (mine !== seq) return;
+        if (!res.ok || !json.ok) throw new Error(json.error || `HTTP ${res.status}`);
+        data = json;
+        fillDates(json);
+        $("status").textContent = statusText(json);
+      } catch (err) {
+        if (mine !== seq) return;
+        data = null;
+        $("status").textContent = `Could not load replay: ${err.message}`;
+      }
+      render();
+    }
+
+    // Trade state at the cursor. Closed trades use the server's final numbers; open trades use only the bars seen so far,
+    // so MFE and live points never show a move that hasn't happened yet.
+    function tradeView(t, cut) {
+      if (t.exitTimeIst && t.exitTimeIst <= cut) {
+        return { closed: true, secured: t.capturedIndexPts, peak: t.peakIndexPts, exitTime: t.exitTimeIst, exitSpot: t.exitSpot, reason: t.exitReason };
+      }
+      const sign = t.bias === "CE" ? 1 : -1;
+      let best = t.entrySpot;
+      let last = t.entrySpot;
+      for (const b of bars()) {
+        if (b.timeIst < t.entryTimeIst) continue;
+        if (b.timeIst > cut) break;
+        const s = b.indices?.[t.index]?.spot;
+        if (!s) continue;
+        last = s;
+        if (sign * (s - best) > 0) best = s;
+      }
+      return {
+        closed: false,
+        secured: round1(sign * (last - t.entrySpot)),
+        peak: round1(sign * (best - t.entrySpot)),
+        exitTime: null,
+        exitSpot: last,
+        reason: null,
+      };
+    }
+
+    function stopPlay() {
+      if (timer) clearInterval(timer);
+      timer = null;
+      $("play").textContent = "▶ Play Step-by-Step";
+    }
+
+    function setCursor(i) {
+      cursor = Math.max(-1, Math.min(i, bars().length - 1));
+      render();
+    }
+
+    function runFull() {
+      stopPlay();
+      setCursor(bars().length - 1);
+    }
+
+    function step() {
+      stopPlay();
+      setCursor(cursor + 1);
+    }
+
+    function togglePlay() {
+      if (timer) { stopPlay(); return; }
+      if (!bars().length) return;
+      if (cursor >= bars().length - 1) cursor = -1;
+      $("play").textContent = "⏸ Pause";
+      timer = setInterval(() => {
+        if (cursor >= bars().length - 1) { stopPlay(); return; }
+        setCursor(cursor + 1);
+      }, TICK_MS);
+      setCursor(cursor + 1);
+    }
+
+    function reset() {
+      stopPlay();
+      setCursor(-1);
+    }
+
+    function renderSpots(bar) {
+      if (!data) { $("spots").innerHTML = ""; return; }
+      $("spots").innerHTML = data.indices.map((code) => {
+        const d = bar?.indices?.[code];
+        const tag = d?.side === "CE" ? "tag-ce" : d?.side === "PE" ? "tag-pe" : "tag-closed";
+        return `<span><span class="muted">${esc(LABEL[code] || code)}</span> <strong>${d?.spot ? fmt(d.spot, 2) : "—"}</strong> <span class="tag ${tag}">${esc(d?.side || "—")}</span></span>`;
+      }).join("");
+    }
+
+    function renderAlerts(events) {
+      const el = $("alerts");
+      if (!data) { el.innerHTML = `<div class="empty">Could not load the replay.</div>`; return; }
+      if (!bars().length) { el.innerHTML = `<div class="empty">No stored bars for ${esc(data.date)}. Pick another date.</div>`; return; }
+      if (!events.length) {
+        el.innerHTML = `<div class="empty">${cursor < 0 ? "Press Run Full Day or Play to start the replay." : "No alerts yet at this time."}</div>`;
+        return;
+      }
+      el.innerHTML = events.map((e) => {
+        const kind = e.type === "ENTRY" ? "ev-entry"
+          : e.type === "CONTINUE_HOLDING" ? "ev-hold"
+          : e.points < 0 ? "ev-exit-loss" : "ev-exit-win";
+        return `<div class="ev ${kind}"><span class="ev-time">${esc(e.timeIst)}</span><span>${esc(e.message)}</span></div>`;
+      }).join("");
+      el.scrollTop = el.scrollHeight;
+    }
+
+    function renderTrades(views) {
+      const tb = $("trades");
+      if (!data) { tb.innerHTML = `<tr><td colspan="6" class="empty">Could not load the replay.</td></tr>`; return; }
+      if (!views.length) {
+        tb.innerHTML = `<tr><td colspan="6" class="empty">${cutoffTime() ? "No trades entered yet." : "No trades yet."}</td></tr>`;
+        return;
+      }
+      tb.innerHTML = views.map(({ t, v }) => {
+        const timeCell = v.closed
+          ? `${esc(t.entryTimeIst)} → ${esc(v.exitTime)}`
+          : `${esc(t.entryTimeIst)} → <span class="tag tag-open">open</span>`;
+        const spotCell = v.closed
+          ? `${fmt(t.entrySpot, 2)} → ${fmt(v.exitSpot, 2)}`
+          : `${fmt(t.entrySpot, 2)} → ${fmt(v.exitSpot, 2)} <span class="muted">now</span>`;
+        const secured = v.closed
+          ? `<span class="${cls(v.secured)}">${signed(v.secured)}</span>`
+          : `<span class="${cls(v.secured)}">${signed(v.secured)}</span> <span class="muted">live</span>`;
+        return `<tr>
+          <td>${esc(LABEL[t.index] || t.index)} · ${esc(t.strike)}</td>
+          <td>${timeCell}</td>
+          <td class="num">${spotCell}</td>
+          <td class="num">${secured}</td>
+          <td class="num">${signed(v.peak)}</td>
+          <td>${v.closed ? esc(v.reason) : "OPEN"}</td>
+        </tr>`;
+      }).join("");
+    }
+
+    function renderKpis(views) {
+      if (!data) {
+        for (const id of ["kTrades", "kWin", "kNet", "kPeak"]) $(id).textContent = "—";
+        return;
+      }
+      const closed = views.filter(({ v }) => v.closed);
+      const wins = closed.filter(({ v }) => v.secured > 0).length;
+      const net = round1(closed.reduce((acc, { v }) => acc + v.secured, 0));
+      const peak = round1(views.reduce((acc, { v }) => acc + v.peak, 0));
+      $("kTrades").textContent = views.length;
+      $("kTradesHint").textContent = `${closed.length} closed · ${views.length - closed.length} open`;
+      $("kWin").textContent = closed.length ? `${fmt((wins / closed.length) * 100, 1)}%` : "—";
+      $("kWinHint").textContent = `${wins} of ${closed.length} closed trades profitable`;
+      $("kNet").textContent = closed.length ? signed(net) : "—";
+      $("kNet").className = `value ${cls(net)}`;
+      $("kPeak").textContent = views.length ? signed(peak) : "—";
+    }
+
+    function render() {
+      const bs = bars();
+      const cut = cutoffTime();
+      $("clock").textContent = cut ? `${cut} IST` : "— IST";
+      $("bar").style.width = bs.length ? `${((cursor + 1) / bs.length) * 100}%` : "0%";
+      renderSpots(bs[cursor] || null);
+
+      const events = data && cut ? data.events.filter((e) => e.timeIst <= cut) : [];
+      const views = data && cut
+        ? data.trades.filter((t) => t.entryTimeIst <= cut).map((t) => ({ t, v: tradeView(t, cut) }))
+        : [];
+      renderAlerts(events);
+      renderTrades(views);
+      renderKpis(views);
+
+      $("runFull").disabled = !bs.length;
+      $("play").disabled = !bs.length;
+      $("step").disabled = !bs.length || cursor >= bs.length - 1;
+    }
+
+    function applyTheme(light) {
+      document.body.classList.toggle("light", light);
+      $("theme").textContent = light ? "🌙 Dark" : "🌓 Light";
+    }
+
+    function restoreFromUrl() {
+      const p = new URLSearchParams(location.search);
+      if (INDEX_VALUES.includes((p.get("index") || "").toUpperCase())) $("index").value = p.get("index").toUpperCase();
+      if (p.get("minStrength") === "4" || p.get("minStrength") === "3") $("strength").value = p.get("minStrength");
+      if (p.get("slPts") !== null) $("slPts").value = p.get("slPts");
+      if (p.get("trailPts") !== null) $("trailPts").value = p.get("trailPts");
+    }
+
+    async function init() {
+      applyTheme(localStorage.getItem(THEME_KEY) === "light");
+      restoreFromUrl();
+      const urlDate = new URLSearchParams(location.search).get("date");
+      if (urlDate && DATE_RE.test(urlDate)) $("date").innerHTML = `<option value="${urlDate}">${urlDate}</option>`;
+
+      await load();
+      // Default to the newest stored day when no date was given.
+      if (!urlDate && data?.availableDates?.length && data.availableDates[0] !== data.date) {
+        $("date").value = data.availableDates[0];
+        await load();
+      }
+    }
+
+    $("theme").addEventListener("click", () => {
+      const light = !document.body.classList.contains("light");
+      applyTheme(light);
+      localStorage.setItem(THEME_KEY, light ? "light" : "dark");
+    });
+    $("date").addEventListener("change", load);
+    $("index").addEventListener("change", load);
+    $("strength").addEventListener("change", load);
+    $("slPts").addEventListener("change", load);
+    $("trailPts").addEventListener("change", load);
+    $("runFull").addEventListener("click", runFull);
+    $("play").addEventListener("click", togglePlay);
+    $("step").addEventListener("click", step);
+    $("reset").addEventListener("click", reset);
+
+    init();
+  </script>
+</body>
+</html>

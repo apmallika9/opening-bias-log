@@ -45,6 +45,8 @@ const PAGES = {
   "/watch.html": "watch.html",
   "/performance": "performance.html",
   "/performance.html": "performance.html",
+  "/simulator": "simulator.html",
+  "/simulator.html": "simulator.html",
 };
 const PORT = Number(process.env.PORT) || 3000;
 const MAX_BODY_BYTES = 10 * 1024;
@@ -234,6 +236,8 @@ const server = http.createServer(async (req, res) => {
         date: q.get("date") || undefined,
         index: q.get("index") || "ALL",
         minStrength: q.get("minStrength") ?? 3,
+        slPts: q.get("slPts") ?? undefined,
+        trailPts: q.get("trailPts") ?? undefined,
       });
       send(res, result.ok ? 200 : 400, result);
     } catch (err) {

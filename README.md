@@ -24,7 +24,8 @@ npm start
 - `GET /health`
 - `GET /market-feed.json`
 - `GET /intraday-history?date=YYYY-MM-DD` (the intraday snapshot log; omit `date` for all kept days)
-- `GET /simulate?date=YYYY-MM-DD&index=ALL&minStrength=3` (replays a stored day; see below)
+- `GET /simulate?date=YYYY-MM-DD&index=ALL&minStrength=3&slPts=80&trailPts=20` (replays a stored day; see below)
+- `GET /simulator` or `/simulator.html` (interactive replay UI, linked from the top nav of every page)
 - `POST /trigger` with header `x-trigger-secret: <TRIGGER_SECRET>` (add `?force=1` to bypass the time window)
 - `POST /nightly-prep` with the same header
 
@@ -85,7 +86,9 @@ Read it with `GET /intraday-history?date=2026-12-22` (one IST day) or `GET /intr
 
 ### Day replay & signal simulator (`scripts/simulate-day.js`)
 
-`npm run simulate -- --date=2026-12-24 --index=ALL --minStrength=3` replays one IST day (default: today) through the ENTRY → CONTINUE HOLDING → EXIT state machine in memory. It never touches the live `bias_signals` rows. It prints the event timeline, a trade log, and a summary (total trades, win rate, net index points secured, total peak points available). Add `--json` for the raw result. `GET /simulate` takes the same `date`, `index` (`NIFTY`, `BANKNIFTY`, `SENSEX` or `ALL`) and `minStrength` (1–4) parameters and returns `{ events, trades, summary, byIndex, source, barCount }`.
+`npm run simulate -- --date=2026-12-24 --index=ALL --minStrength=3` replays one IST day (default: today) through the ENTRY → CONTINUE HOLDING → EXIT state machine in memory. It never touches the live `bias_signals` rows. It prints the event timeline, a trade log, and a summary (total trades, win rate, net index points secured, total peak points available). Add `--json` for the raw result. `GET /simulate` takes `date`, `index` (`NIFTY`, `BANKNIFTY`, `SENSEX` or `ALL`), `minStrength` (3 or 4), `slPts` (NIFTY fixed stop distance in points, default 80, `0` disables) and `trailPts` (trail milestone in points, default 20, `0` disables). It returns `{ ok, date, availableDates, bars, events, trades, summary, byIndex, indices, slPts, trailPts, source, barCount, ... }`, where `availableDates` lists every stored day (newest first) and `bars` is the per-minute spot and side for each index.
+
+The browser UI at `/simulator` loads the same endpoint. Its Run Full Day, Play (300 ms per bar) and Step controls reveal the alert stream and trade scorecard up to the cursor. Open trades show the peak and secured points known so far, never future values. A trade's stop follows the rules above; the trail rule is: once the trade's profit reaches `trailPts`, its stop moves to the entry spot, but never looser than the fixed stop. `slPts` sets that fixed stop for NIFTY only (BANK NIFTY and SENSEX keep the live walls-based stop). Setting both to `0` reproduces the earlier results from before these parameters existed.
 
 - **Bars:** the SQLite `intraday_snapshots` rows for the date, in insertion order; otherwise `intraday-history.json`; otherwise `oi-history-<date>.json`. Only 09:15–15:30 IST bars are used, one per minute.
 - **Rules:** a trade opens when one side has at least `minStrength` groups and more than the other side (and the straddle isn't pinning). It records milestones at NIFTY +20 / +35, BANK NIFTY +50 / +90, SENSEX +65 / +120 points from the entry spot. It closes on `HARD_SL_BREACHED`, `TREND_REVERSAL`, `TREND_WEAKENED_NEUTRAL`, or `EOD_SESSION_CLOSE` (15:25 IST or the last bar), checked in that order. A reversal opens the new side on the same bar. As in live trading, no trade opens beyond its own stop.

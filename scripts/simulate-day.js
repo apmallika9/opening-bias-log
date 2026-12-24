@@ -1,16 +1,16 @@
 // Replays one IST day of stored intraday bars through the ENTRY -> CONTINUE HOLDING -> EXIT state machine,
 // entirely in memory (live bias_signals rows are never touched).
 //
-//   npm run simulate -- --date=2026-12-24 --index=ALL --minStrength=3
+//   npm run simulate -- --date=2026-12-24 --index=ALL --minStrength=3 --slPts=80 --trailPts=20
 //
 // Bar sources, in order: SQLite intraday_snapshots, intraday-history.json, oi-history-<date>.json.
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { ROOT } from "./feed-store.js";
-import { fmtStrike } from "./format.js";
 import { istDateString } from "./kite-auth.js";
-import { readSnapshotRowsForDate } from "./db.js";
+import { fmtStrike } from "./format.js";
+import { listSnapshotDates, readSnapshotRowsForDate } from "./db.js";
 import {
   MILESTONE_THRESHOLDS,
   SCALP_THRESHOLDS,
@@ -25,11 +25,14 @@ const SESSION_START_MINS = 9 * 60 + 15;
 const SESSION_END_MINS = 15 * 60 + 30;
 const EOD_MINS = 15 * 60 + 25;
 const OI_HISTORY_NEAR_WINDOW = 250;
+const DEFAULT_SL_PTS = 80;
+const DEFAULT_TRAIL_PTS = 20;
 
+// code: the API name; label: the name used in Telegram-style messages; cfg: key in INDEX_CONFIG.
 const INDICES = [
-  { key: "nifty", label: "NIFTY", cfg: "NIFTY" },
-  { key: "banknifty", label: "BANK NIFTY", cfg: "BANKNIFTY" },
-  { key: "sensex", label: "SENSEX", cfg: "SENSEX" },
+  { key: "nifty", code: "NIFTY", label: "NIFTY", cfg: "NIFTY" },
+  { key: "banknifty", code: "BANKNIFTY", label: "BANK NIFTY", cfg: "BANKNIFTY" },
+  { key: "sensex", code: "SENSEX", label: "SENSEX", cfg: "SENSEX" },
 ];
 
 const round1 = (v) => Math.round(v * 10) / 10;
@@ -38,6 +41,7 @@ const num = (v) => {
   return Number.isFinite(n) && n > 0 ? n : null;
 };
 const hhmm = (mins) => `${String(Math.floor(mins / 60)).padStart(2, "0")}:${String(mins % 60).padStart(2, "0")}`;
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 // Accepts "24 Dec 2026, 01:05 pm IST", "01:05 pm", "13:05" and "09:15". Old "00:46 pm" labels read as 12:46.
 export function parseTimeMinutes(label) {
@@ -54,6 +58,57 @@ export function resolveIndices(value) {
   if (!key || key === "all") return INDICES;
   const hit = INDICES.find((ix) => ix.key === key);
   return hit ? [hit] : null;
+}
+
+/* ---------- Sources ---------- */
+
+function readJson(file) {
+  try {
+    return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : null;
+  } catch (err) {
+    console.warn(`Could not read ${file}: ${err.message}`);
+    return null;
+  }
+}
+
+// Entries of the first intraday-history.json that has any.
+function readHistoryEntries() {
+  for (const file of [path.join(ROOT, "intraday-history.json"), path.join(DATA_DIR, "intraday-history.json")]) {
+    const entries = readJson(file)?.entries;
+    if (Array.isArray(entries) && entries.length) return entries;
+  }
+  return [];
+}
+
+// date -> file path for oi-history-<date>.json, preferring the persistent volume.
+function oiHistoryFiles() {
+  const out = new Map();
+  for (const dir of [DATA_DIR, ROOT]) {
+    let names = [];
+    try {
+      names = fs.readdirSync(dir);
+    } catch {
+      continue;
+    }
+    for (const name of names) {
+      const m = name.match(/^oi-history-(\d{4}-\d{2}-\d{2})\.json$/);
+      if (m && !out.has(m[1])) out.set(m[1], path.join(dir, name));
+    }
+  }
+  return out;
+}
+
+// Every IST day with stored data, newest first.
+export function listAvailableDates() {
+  const dates = new Set();
+  try {
+    for (const d of listSnapshotDates() || []) dates.add(d);
+  } catch (err) {
+    console.warn(`Snapshot date lookup failed: ${err.message}`);
+  }
+  for (const e of readHistoryEntries()) if (e?.dateIst) dates.add(e.dateIst);
+  for (const d of oiHistoryFiles().keys()) dates.add(d);
+  return [...dates].filter((d) => DATE_RE.test(d)).sort().reverse();
 }
 
 /* ---------- Bar loading ---------- */
@@ -86,7 +141,7 @@ function barsFromSnapshots(entries) {
     .map(({ e, minute }) => ({
       minute,
       timeIst: hhmm(minute),
-      indices: Object.fromEntries(INDICES.map((ix) => [ix.label, snapshotIndex(e[ix.key])])),
+      indices: Object.fromEntries(INDICES.map((ix) => [ix.code, snapshotIndex(e[ix.key])])),
     }));
 }
 
@@ -163,15 +218,6 @@ function barsFromOiHistory(payload) {
   return out;
 }
 
-function readJson(file) {
-  try {
-    return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : null;
-  } catch (err) {
-    console.warn(`Could not read ${file}: ${err.message}`);
-    return null;
-  }
-}
-
 export function loadDayBars(dateIst) {
   let rows = null;
   try {
@@ -184,20 +230,16 @@ export function loadDayBars(dateIst) {
     return { source: "sqlite", bars: barsFromSnapshots(entries) };
   }
 
-  for (const file of [path.join(ROOT, "intraday-history.json"), path.join(DATA_DIR, "intraday-history.json")]) {
-    const entries = (readJson(file)?.entries || []).filter((e) => e?.dateIst === dateIst);
-    if (entries.length) return { source: "intraday-history.json", bars: barsFromSnapshots(entries) };
-  }
+  const entries = readHistoryEntries().filter((e) => e?.dateIst === dateIst);
+  if (entries.length) return { source: "intraday-history.json", bars: barsFromSnapshots(entries) };
 
-  for (const file of [path.join(DATA_DIR, `oi-history-${dateIst}.json`), path.join(ROOT, `oi-history-${dateIst}.json`)]) {
-    const payload = readJson(file);
-    if (payload?.bars?.length) {
-      return {
-        source: `oi-history-${dateIst}.json`,
-        note: "NIFTY only; strength is a proxy (OI flow, PCR trend, futures vs VWAP, momentum), not the live 4-group score.",
-        bars: barsFromOiHistory(payload),
-      };
-    }
+  const payload = readJson(oiHistoryFiles().get(dateIst) || "");
+  if (payload?.bars?.length) {
+    return {
+      source: `oi-history-${dateIst}.json`,
+      note: "NIFTY only; strength is a proxy (OI flow, PCR trend, futures vs VWAP, momentum), not the live 4-group score.",
+      bars: barsFromOiHistory(payload),
+    };
   }
   return { source: "none", bars: [] };
 }
@@ -216,8 +258,16 @@ const strengthOf = (bias, d) => (bias === "CE" ? d?.bull : d?.bear) ?? 0;
 const pointsFor = (bias, from, to) => round1(bias === "CE" ? to - from : from - to);
 const slBreached = (bias, sl, spot) => Boolean(sl) && (bias === "CE" ? spot < sl : spot > sl);
 
+// Stop in force for a trade. Once trailed, the stop moves to the entry spot (never loosens past the fixed stop).
+function effectiveStop(t) {
+  if (!t.trailed) return t.hardStopLoss;
+  if (!t.hardStopLoss) return t.entrySpot;
+  return t.bias === "CE" ? Math.max(t.hardStopLoss, t.entrySpot) : Math.min(t.hardStopLoss, t.entrySpot);
+}
+
 // Prefers the levels stored with the snapshot; older snapshots fall back to the live formula on the stored walls.
-function planFor(d, side, ix) {
+// slPts (NIFTY only) replaces the stop with a fixed distance from the entry spot.
+function planFor(d, side, ix, slPts) {
   const cfg = INDEX_CONFIG[ix.cfg];
   const stored = d.storedSide === side;
   const step = cfg.strikeStep;
@@ -239,6 +289,10 @@ function planFor(d, side, ix) {
     }
     if (!hardStopLoss) levelsSource = "none";
   }
+  if (slPts > 0 && ix.key === "nifty") {
+    hardStopLoss = side === "CE" ? d.spot - slPts : d.spot + slPts;
+    levelsSource = "slPts";
+  }
 
   let optionPrice = null;
   if (d.premium) optionPrice = d.premium(strikeNumber(strike), side);
@@ -253,7 +307,7 @@ function optionPriceFor(trade, d) {
   return null;
 }
 
-export function replayBars(bars, { indices = INDICES, minStrength = 3 } = {}) {
+export function replayBars(bars, { indices = INDICES, minStrength = 3, slPts = DEFAULT_SL_PTS, trailPts = DEFAULT_TRAIL_PTS } = {}) {
   const events = [];
   const trades = [];
   const open = {};
@@ -261,38 +315,39 @@ export function replayBars(bars, { indices = INDICES, minStrength = 3 } = {}) {
 
   const closeTrade = (ix, t, bar, spot, reason, d) => {
     const exitOpt = (d ? optionPriceFor(t, d) : null) ?? t.lastOptionPrice;
+    const exitStrength = strengthOf(t.bias, d);
+    const capturedIndexPts = pointsFor(t.bias, t.entrySpot, round1(spot));
     Object.assign(t, {
       status: "CLOSED",
       exitTimeIst: bar.timeIst,
       exitSpot: round1(spot),
       exitReason: reason,
-      exitStrength: strengthOf(t.bias, d),
+      exitStrength,
       exitOptionPrice: exitOpt ?? null,
-      capturedIndexPts: pointsFor(t.bias, t.entrySpot, round1(spot)),
+      capturedIndexPts,
       peakIndexPts: pointsFor(t.bias, t.entrySpot, t.bestSpot),
       capturedOptionPts: t.entryOptionPrice && exitOpt ? round1(exitOpt - t.entryOptionPrice) : null,
     });
     t.hitScalpTarget = t.peakIndexPts >= (SCALP_THRESHOLDS[ix.label] || 25);
-    delete open[ix.label];
+    delete open[ix.code];
     events.push({
       timeIst: bar.timeIst,
       type: "EXIT",
-      index: ix.label,
+      index: ix.code,
       bias: t.bias,
-      strength: t.exitStrength,
+      strength: exitStrength,
       spot: t.exitSpot,
+      points: capturedIndexPts,
       reason,
-      capturedIndexPts: t.capturedIndexPts,
-      peakIndexPts: t.peakIndexPts,
-      line: formatExitLine({ index: ix.label, prevBias: t.bias, strength: t.exitStrength, reason, capturedPts: t.capturedIndexPts }),
+      message: formatExitLine({ index: ix.label, prevBias: t.bias, strength: exitStrength, reason, capturedPts: capturedIndexPts }),
     });
   };
 
   bars.forEach((bar, i) => {
     const eod = bar.minute >= EOD_MINS || i === lastIdx;
     for (const ix of indices) {
-      const d = bar.indices[ix.label];
-      const t = open[ix.label];
+      const d = bar.indices[ix.code];
+      const t = open[ix.code];
       const spot = d?.spot;
 
       if (!spot) {
@@ -309,8 +364,9 @@ export function replayBars(bars, { indices = INDICES, minStrength = 3 } = {}) {
 
         const side = sideFor(d, minStrength);
         const strength = strengthOf(t.bias, d);
+        const stop = effectiveStop(t);
         let reason = null;
-        if (slBreached(t.bias, t.hardStopLoss, spot)) reason = "HARD_SL_BREACHED";
+        if (slBreached(t.bias, stop, spot)) reason = t.trailed ? "TRAIL_STOP_BREACHED" : "HARD_SL_BREACHED";
         else if (side !== "NEUTRAL" && side !== t.bias) reason = "TREND_REVERSAL";
         else if (strength < minStrength) reason = "TREND_WEAKENED_NEUTRAL";
         else if (eod) reason = "EOD_SESSION_CLOSE";
@@ -328,15 +384,17 @@ export function replayBars(bars, { indices = INDICES, minStrength = 3 } = {}) {
             events.push({
               timeIst: bar.timeIst,
               type: "CONTINUE_HOLDING",
-              index: ix.label,
+              index: ix.code,
               bias: t.bias,
               strength,
               spot: round1(spot),
-              milestone: `+${pts}`,
-              livePts: live,
-              line: formatContinueLine({ index: ix.label, bias: t.bias, strength, livePts: live }),
+              points: live,
+              reason: null,
+              message: formatContinueLine({ index: ix.label, bias: t.bias, strength, livePts: live }),
             });
           }
+          // Trail: once profit reaches trailPts the stop moves to the entry spot. Applies from the next bar.
+          if (trailPts > 0 && !t.trailed && live >= trailPts) t.trailed = true;
           continue;
         }
       }
@@ -344,12 +402,13 @@ export function replayBars(bars, { indices = INDICES, minStrength = 3 } = {}) {
       if (eod) continue;
       const side = sideFor(d, minStrength);
       if (side === "NEUTRAL") continue;
-      const plan = planFor(d, side, ix);
+      const plan = planFor(d, side, ix, slPts);
       // Same guard as live: never open a trade that is already beyond its own stop.
       if (slBreached(side, plan.hardStopLoss, spot)) continue;
       const strength = strengthOf(side, d);
       const trade = {
-        index: ix.label,
+        index: ix.code,
+        label: ix.label,
         bias: side,
         status: "OPEN",
         strike: plan.strike,
@@ -359,24 +418,25 @@ export function replayBars(bars, { indices = INDICES, minStrength = 3 } = {}) {
         entryTrigger: plan.entryTrigger,
         hardStopLoss: plan.hardStopLoss,
         levelsSource: plan.levelsSource,
+        trailed: false,
         entryOptionPrice: plan.optionPrice ?? null,
         bestSpot: round1(spot),
         lastSpot: spot,
         lastOptionPrice: plan.optionPrice ?? null,
         milestones: [],
       };
-      open[ix.label] = trade;
+      open[ix.code] = trade;
       trades.push(trade);
       events.push({
         timeIst: bar.timeIst,
         type: "ENTRY",
-        index: ix.label,
+        index: ix.code,
         bias: side,
         strength,
         spot: trade.entrySpot,
-        strike: trade.strike,
-        hardStopLoss: trade.hardStopLoss,
-        line: formatEntryLine({ index: ix.label, bias: side, strike: trade.strike, strength }),
+        points: null,
+        reason: null,
+        message: formatEntryLine({ index: ix.label, bias: side, strike: trade.strike, strength }),
       });
     }
   });
@@ -392,7 +452,8 @@ export function summarizeTrades(trades) {
   const closed = trades.filter((t) => t.status === "CLOSED");
   const wins = closed.filter((t) => t.capturedIndexPts > 0).length;
   const sum = (list, key) => round1(list.reduce((acc, t) => acc + (Number(t[key]) || 0), 0));
-  const withOpt = closed.filter((t) => t.capturedOptionPts !== null);
+  const withOpt = closed.filter((t) => t.capturedOptionPts !== null && t.capturedOptionPts !== undefined);
+  const scalpHits = closed.filter((t) => t.hitScalpTarget).length;
   const exitReasons = {};
   for (const t of closed) exitReasons[t.exitReason] = (exitReasons[t.exitReason] || 0) + 1;
   return {
@@ -405,34 +466,93 @@ export function summarizeTrades(trades) {
     totalPeakPts: sum(closed, "peakIndexPts"),
     netOptionPts: withOpt.length ? sum(withOpt, "capturedOptionPts") : null,
     optionPricedTrades: withOpt.length,
-    scalpHits: closed.filter((t) => t.hitScalpTarget).length,
+    scalpHits,
+    scalpHitRatePct: closed.length ? round1((scalpHits / closed.length) * 100) : 0,
     exitReasons,
   };
 }
 
-export function simulateDay({ date, index = "ALL", minStrength = 3 } = {}) {
+function serializeTrade(t) {
+  return {
+    index: t.index,
+    bias: t.bias,
+    strike: t.strike,
+    status: t.status,
+    entryTimeIst: t.entryTimeIst,
+    exitTimeIst: t.exitTimeIst ?? null,
+    entrySpot: t.entrySpot,
+    exitSpot: t.exitSpot ?? null,
+    entryStrength: t.entryStrength,
+    exitStrength: t.exitStrength ?? null,
+    entryTrigger: t.entryTrigger,
+    hardStopLoss: t.hardStopLoss,
+    levelsSource: t.levelsSource,
+    trailed: t.trailed,
+    entryOptionPrice: t.entryOptionPrice,
+    exitOptionPrice: t.exitOptionPrice ?? null,
+    capturedIndexPts: t.capturedIndexPts ?? null,
+    peakIndexPts: t.peakIndexPts ?? null,
+    capturedOptionPts: t.capturedOptionPts ?? null,
+    hitScalpTarget: Boolean(t.hitScalpTarget),
+    exitReason: t.exitReason ?? null,
+    milestones: t.milestones,
+  };
+}
+
+// Bars for the UI: spot, bull/bear group counts and the side each index would take at this minStrength.
+function serializeBars(bars, minStrength) {
+  return bars.map((b) => ({
+    timeIst: b.timeIst,
+    indices: Object.fromEntries(INDICES.map((ix) => {
+      const d = b.indices[ix.code];
+      return [ix.code, d ? { spot: d.spot, bull: d.bull, bear: d.bear, side: sideFor(d, minStrength) } : null];
+    })),
+  }));
+}
+
+function parseNonNegative(value, fallback, name) {
+  if (value === undefined || value === null || value === "") return { value: fallback };
+  const n = Number(value);
+  if (!Number.isFinite(n) || n < 0) return { error: `${name} must be a number ≥ 0 (0 disables)` };
+  return { value: n };
+}
+
+export function simulateDay({ date, index = "ALL", minStrength = 3, slPts, trailPts } = {}) {
   const dateIst = date || istDateString();
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateIst)) return { ok: false, error: "date must be YYYY-MM-DD" };
+  if (!DATE_RE.test(dateIst)) return { ok: false, error: "date must be YYYY-MM-DD" };
   const indices = resolveIndices(index);
   if (!indices) return { ok: false, error: "index must be NIFTY, BANKNIFTY, SENSEX, or ALL" };
   const min = Number(minStrength);
   if (!Number.isInteger(min) || min < 1 || min > 4) return { ok: false, error: "minStrength must be an integer 1-4" };
+  const sl = parseNonNegative(slPts, DEFAULT_SL_PTS, "slPts");
+  if (sl.error) return { ok: false, error: sl.error };
+  const trail = parseNonNegative(trailPts, DEFAULT_TRAIL_PTS, "trailPts");
+  if (trail.error) return { ok: false, error: trail.error };
 
   const { source, note, bars } = loadDayBars(dateIst);
-  const { events, trades } = replayBars(bars, { indices, minStrength: min });
-  const byIndex = Object.fromEntries(indices.map((ix) => [ix.label, summarizeTrades(trades.filter((t) => t.index === ix.label))]));
+  const { events, trades } = replayBars(bars, {
+    indices,
+    minStrength: min,
+    slPts: sl.value,
+    trailPts: trail.value,
+  });
+  const byIndex = Object.fromEntries(indices.map((ix) => [ix.code, summarizeTrades(trades.filter((t) => t.index === ix.code))]));
   return {
     ok: true,
     date: dateIst,
+    availableDates: listAvailableDates(),
     source,
     note: note || null,
     minStrength: min,
-    indices: indices.map((ix) => ix.label),
+    slPts: sl.value,
+    trailPts: trail.value,
+    indices: indices.map((ix) => ix.code),
     barCount: bars.length,
     firstBarIst: bars[0]?.timeIst || null,
     lastBarIst: bars[bars.length - 1]?.timeIst || null,
+    bars: serializeBars(bars, min),
     events,
-    trades,
+    trades: trades.map(serializeTrade),
     summary: summarizeTrades(trades),
     byIndex,
   };
@@ -461,7 +581,7 @@ function printTable(rows, columns) {
 }
 
 function printReport(r) {
-  console.log(`\nSimulated day ${r.date} · ${r.indices.join(", ")} · minStrength ${r.minStrength}/4`);
+  console.log(`\nSimulated day ${r.date} · ${r.indices.join(", ")} · minStrength ${r.minStrength}/4 · SL ${r.slPts} pts · trail ${r.trailPts} pts`);
   console.log(`Source: ${r.source} · ${r.barCount} bars${r.barCount ? ` (${r.firstBarIst}–${r.lastBarIst} IST)` : ""}`);
   if (r.note) console.log(`Note: ${r.note}`);
   if (!r.barCount) {
@@ -471,7 +591,7 @@ function printReport(r) {
 
   console.log("\nTimeline");
   if (!r.events.length) console.log("  (no ENTRY / CONTINUE HOLDING / EXIT events)");
-  for (const e of r.events) console.log(`  ${e.timeIst}  ${e.line}`);
+  for (const e of r.events) console.log(`  ${e.timeIst}  ${e.message}`);
 
   if (r.trades.length) {
     console.log("\nTrades");
@@ -501,14 +621,20 @@ function printReport(r) {
     ["Win Rate %", (x) => x.winRatePct],
     ["Net Index Points Secured", (x) => signedPts(x.netIndexPts)],
     ["Total Peak Points Available", (x) => signedPts(x.totalPeakPts)],
-    ["Scalp Hits", (x) => x.scalpHits],
+    ["Scalp Hit %", (x) => x.scalpHitRatePct],
   ]);
 }
 
 const isDirectRun = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isDirectRun) {
   const args = parseArgs(process.argv.slice(2));
-  const result = simulateDay({ date: args.date, index: args.index || "ALL", minStrength: args.minStrength ?? 3 });
+  const result = simulateDay({
+    date: args.date,
+    index: args.index || "ALL",
+    minStrength: args.minStrength ?? 3,
+    slPts: args.slPts,
+    trailPts: args.trailPts,
+  });
   if (!result.ok) {
     console.error(result.error);
     process.exit(1);

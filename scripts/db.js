@@ -481,6 +481,14 @@ export function readSnapshotRowsForDate(date) {
   }));
 }
 
+// Distinct IST days that have stored snapshots, newest first.
+export function listSnapshotDates() {
+  if (!getDb()) return null;
+  return db.prepare("SELECT DISTINCT date_ist AS d FROM intraday_snapshots WHERE date_ist IS NOT NULL AND date_ist <> '' ORDER BY d DESC")
+    .all()
+    .map((r) => r.d);
+}
+
 /* ---------- journal_logs ---------- */
 
 function rowToJournal(r) {
