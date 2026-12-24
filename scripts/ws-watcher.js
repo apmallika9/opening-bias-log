@@ -5,14 +5,8 @@ import { readFeed } from "./feed-store.js";
 import { getExecutorStatus, onLevelCross, startExecutor, subscribeExecutor } from "./order-executor.js";
 import { getGiftNifty, startGiftNifty } from "./gift-nifty.js";
 import { PAGE_URL, compactOi, esc, fmtNum, round2, sendTelegramMessages, signed, signedPct } from "./format.js";
-import {
-  formatClosedSignalLine,
-  getOpenSignals,
-  hasOpenSignals,
-  onSignalClosed,
-  updateOpenSignalTick,
-} from "./signal-tracker.js";
-import { isFeedRunning, istTimeLabel, lastFeedRunAt, markGateSignalClosed, runUpdateFeed } from "./update-feed.js";
+import { formatExitLine, getOpenSignals, onSignalClosed, updateOpenSignalTick } from "./signal-tracker.js";
+import { isFeedRunning, istTimeLabel, lastFeedRunAt, runUpdateFeed } from "./update-feed.js";
 
 const NIFTY_KEY = "NSE:NIFTY 50";
 const NIFTY_TOKEN = 256265;
@@ -89,7 +83,7 @@ function inTradeWindow(date = new Date()) {
   return minutes >= IN_TRADE_START_MINS && minutes <= IN_TRADE_END_MINS;
 }
 
-/* ---------- In-trade fast loop: 1-minute feed runs + per-tick SL / milestone checks ---------- */
+/* ---------- 1-minute market-hours loop: feed runs + per-tick stop-loss / milestone checks ---------- */
 
 let inTradeRunning = false;
 let openSignalCache = { at: 0, list: [] };
@@ -105,22 +99,27 @@ function openSignalsCached() {
   return openSignalCache.list;
 }
 
+// Latest bias side and group counts per index, from the feed (refreshed at most every 30 s).
 function feedBiasSides() {
   if (Date.now() - feedBiasCache.at > FEED_BIAS_CACHE_MS) {
     const alert = readFeed()?.fnoAlert || {};
     const sides = {};
-    for (const key of Object.keys(SIGNAL_LABELS)) sides[key] = alert[key]?.bias?.side || null;
+    for (const key of Object.keys(SIGNAL_LABELS)) {
+      const b = alert[key]?.bias || {};
+      sides[key] = { side: b.side || "NEUTRAL", bull: b.score?.bull ?? 0, bear: b.score?.bear ?? 0 };
+    }
     feedBiasCache = { at: Date.now(), sides };
   }
   return feedBiasCache.sides;
 }
 
+const strengthOf = (bias, sideInfo) => (bias === "CE" ? sideInfo?.bull : sideInfo?.bear) ?? 0;
+
+// Every market minute while enabled: full option chain + 4-Edge evaluation, signal events, SQLite snapshot.
 async function inTradeLoop() {
-  if (!inTradeWindow() || inTradeRunning) return;
-  let open = false;
-  try { open = hasOpenSignals(); } catch (err) { console.warn(`hasOpenSignals failed: ${err.message}`); }
-  state.inTrade.active = open;
-  if (!open) return;
+  const active = state.enabled && inTradeWindow();
+  state.inTrade.active = active;
+  if (!active || inTradeRunning) return;
   if (isFeedRunning() || Date.now() - lastFeedRunAt() < IN_TRADE_MIN_GAP_MS) return;
   inTradeRunning = true;
   try {
@@ -137,21 +136,25 @@ async function inTradeLoop() {
   }
 }
 
-function exitOnTickStopLoss(key, sig, price, sl) {
-  const closed = onSignalClosed({ index: key, timeIst: istTimeLabel(), exitReason: "HARD_SL_BREACHED_TICK", exitSpot: price });
+function exitOnTickStopLoss(key, sig, price) {
+  const closed = onSignalClosed({ index: key, timeIst: istTimeLabel(), exitReason: "HARD_SL_BREACHED", exitSpot: price });
   openSignalCache.at = 0;
   if (!closed) return;
-  markGateSignalClosed(key, sig.bias);
-  sendTelegramMessages([[
-    `<b>🛑 HARD STOP-LOSS BREACHED (LIVE TICK): EXIT ${esc(sig.strike)} (Spot ${fmtNum(price)} crossed ${fmtNum(sl)})</b> (${SIGNAL_LABELS[key]})`,
-    esc(formatClosedSignalLine(closed)),
-  ].join("\n")]).catch((err) => console.warn(`Tick SL Telegram failed: ${err.message}`));
+  const line = formatExitLine({
+    index: sig.index,
+    prevBias: sig.bias,
+    strength: strengthOf(sig.bias, feedBiasSides()[key]),
+    reason: "HARD_SL_BREACHED",
+    capturedPts: closed.capturedIndexPts,
+  });
+  sendTelegramMessages([esc(line)]).catch((err) => console.warn(`Tick SL Telegram failed: ${err.message}`));
 }
 
 function evaluateSignalTicks(ticks) {
   if (!inTradeWindow()) return;
   const open = openSignalsCached();
   if (!open.length) return;
+  const sides = feedBiasSides();
   for (const t of ticks) {
     const key = SIGNAL_TOKENS[t.instrument_token];
     const price = Number(t.last_price);
@@ -164,14 +167,16 @@ function evaluateSignalTicks(ticks) {
 
     const sl = Number(sig.hardStopLoss);
     if (sl > 0 && ((sig.bias === "CE" && price < sl) || (sig.bias === "PE" && price > sl))) {
-      exitOnTickStopLoss(key, sig, price, sl);
+      exitOnTickStopLoss(key, sig, price);
       continue;
     }
+    const feed = sides[key] || {};
     const milestone = updateOpenSignalTick({
       indexName: key,
       timeIst: istTimeLabel(),
       spot: price,
-      edgeAligned: feedBiasSides()[key] === sig.bias,
+      edgeAligned: feed.side === sig.bias,
+      strength: strengthOf(sig.bias, feed),
     });
     if (milestone?.message) {
       openSignalCache.at = 0;

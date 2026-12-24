@@ -1,5 +1,4 @@
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import dotenv from "dotenv";
@@ -15,13 +14,7 @@ import {
 import { fetchRssHeadlines } from "./rss.js";
 import { quoteDate } from "./preopen-movers.js";
 import { ROOT, commitFeedToGithub, getRepoFile, putRepoFile, readFeed, writeFeed } from "./feed-store.js";
-import {
-  closeOpenSignalsAtEod,
-  formatClosedSignalLine,
-  onSignalClosed,
-  onSignalTriggered,
-  updateOpenSignalTick,
-} from "./signal-tracker.js";
+import { evaluateIntradaySignals, getOpenSignals } from "./signal-tracker.js";
 import { insertSnapshot, readSnapshots } from "./db.js";
 import {
   PAGE_URL,
@@ -932,7 +925,7 @@ function serializeHistory(entries) {
   return `{"updatedAt":${JSON.stringify(new Date().toISOString())},"entries":[\n${entries.map((e) => JSON.stringify(e)).join(",\n")}\n]}\n`;
 }
 
-async function appendIntradayHistory(record) {
+async function appendIntradayHistory(record, { jsonArchive = true } = {}) {
   let sqlite = null;
   try {
     sqlite = insertSnapshot(record) || { skipped: "SQLite unavailable" };
@@ -940,6 +933,8 @@ async function appendIntradayHistory(record) {
     sqlite = { error: err.message };
     console.warn(`Intraday snapshot SQLite insert failed: ${err.message}`);
   }
+  // 1-minute runs stop here: SQLite holds the minute-by-minute record, and the JSON file is not rewritten.
+  if (!jsonArchive) return { entries: null, sqlite, github: null };
   const entries = keepLastTradingDays([...(await loadHistory()), record], HISTORY_KEEP_DAYS);
   const content = serializeHistory(entries);
   fs.writeFileSync(HISTORY_PATH, content);
@@ -991,177 +986,53 @@ function indexRecord(d) {
   };
 }
 
-/* ---------- Intraday Telegram gate: alert only on clear CE / PE activity ---------- */
+/* ---------- Intraday signal events: one-line ENTRY / CONTINUE HOLDING / EXIT alerts ---------- */
 
-const GATE_PATH = path.join(os.tmpdir(), "telegram-gate-state.json");
-const GATE_COOLDOWN_MS = 15 * 60 * 1000;
+// Indices evaluated on every intraday run: [alert key, display label].
 const GATE_INDICES = [
   ["nifty", "NIFTY"],
   ["banknifty", "BANK NIFTY"],
   ["sensex", "SENSEX"],
 ];
 
-function emptyGateEntry() {
-  return { lastBias: null, activeSignal: null, lastSentAtMs: 0 };
-}
-
-function readGate(today) {
-  try {
-    const saved = JSON.parse(fs.readFileSync(GATE_PATH, "utf8"));
-    if (saved?.dateIst === today) {
-      for (const [key] of GATE_INDICES) {
-        saved[key] = { ...emptyGateEntry(), ...(saved[key] || {}) };
-      }
-      return saved;
-    }
-  } catch {
-    /* missing or unreadable: start fresh for the day */
-  }
+// Context stored with each new signal in bias_signals.details_json (shown on performance.html).
+function signalDetails(d, alert) {
+  const b = d?.bias || {};
+  const f = d?.futures || {};
   return {
-    dateIst: today,
-    nifty: emptyGateEntry(),
-    banknifty: emptyGateEntry(),
-    sensex: emptyGateEntry(),
+    targetZone: b.targetZone ?? null,
+    stopLoss: b.stopLoss ?? null,
+    edgeSummary: b.edgeSummary ?? null,
+    groups: b.groups ?? null,
+    pcr: d?.pcr ?? null,
+    maxPain: d?.maxPain ?? null,
+    vwap: f.vwap ?? null,
+    aboveVwap: f.aboveVwap ?? null,
+    basis: f.basis ?? null,
+    basisDelta: f.basisDelta ?? null,
+    heavyweightsGreen: alert?.heavyweights?.total ? alert.heavyweights.green : null,
+    heavyweightsTotal: alert?.heavyweights?.total ?? null,
   };
 }
 
-function writeGate(gate) {
-  try {
-    fs.writeFileSync(GATE_PATH, JSON.stringify(gate, null, 2));
-  } catch (err) {
-    console.warn(`Telegram gate state save failed: ${err.message}`);
-  }
-}
-
-// A live-tick exit closes the signal outside the 5-minute gate; clear it here so the next run
-// doesn't repeat the exit banner. lastBias keeps the old side so the same bias doesn't re-enter at once.
-export function markGateSignalClosed(key, bias) {
-  const apply = () => {
-    const gate = readGate(istDateString());
-    gate[key] = { lastBias: bias || "NEUTRAL", activeSignal: null, lastSentAtMs: Date.now() };
-    writeGate(gate);
-  };
-  // An in-flight run writes the gate when it finishes, so apply after it to avoid being overwritten.
-  if (feedRunning) feedRunChain.catch(() => {}).then(apply);
-  else apply();
-}
-
-function parseHardStopLoss(stopLossText) {
-  const matches = String(stopLossText || "").match(/[\d,]+(?:\.\d+)?/g);
-  if (!matches?.length) return null;
-  const n = Number(matches[matches.length - 1].replace(/,/g, ""));
-  return Number.isFinite(n) && n > 0 ? n : null;
-}
-
-const GROUP_LABELS = {
-  chain: "Option Chain",
-  futures: "Futures/VWAP",
-  heavyweights: "Heavyweights",
-  straddle: "Straddle/IV",
-};
-
-function groupBreakdownNote(d, priorBias) {
-  const expected = priorBias === "CE" ? "bull" : "bear";
-  const g = d?.bias?.groups || {};
-  const lost = Object.entries(GROUP_LABELS)
-    .filter(([k]) => g[k] && g[k] !== expected)
-    .map(([, label]) => label);
-  const parts = [];
-  if (lost.length) parts.push(`4-Edge breakdown: ${lost.join(", ")}`);
-  if (d?.futures?.vwap > 0) {
-    parts.push(`Futures ${d.futures.aboveVwap ? "above" : "below"} VWAP`);
-  }
-  return parts.join(" · ");
-}
-
-// Evaluates the intraday Telegram gate. Active CE/PE signals immediately bypass the
-// 15-min cooldown and NEUTRAL silent filter on reversal, momentum loss, or SL breach.
-function evaluateGate(alert, gate, nowMs) {
-  const reasons = [];
-  const banners = [];
-  const slBreachedKeys = new Set();
-  const exitEvents = [];
-  let directional = false;
-
-  for (const [key, label] of GATE_INDICES) {
+// Rows for evaluateIntradaySignals. An index without a live spot is left out, so missing data never closes a signal.
+function intradayEvaluationRows(alert) {
+  return GATE_INDICES.filter(([key]) => Number(alert?.[key]?.spot) > 0).map(([key, label]) => {
     const d = alert?.[key];
-    const side = d?.bias?.side || "NEUTRAL";
-    const isDir = side === "CE" || side === "PE";
-    if (isDir) directional = true;
-    const prev = gate[key] || emptyGateEntry();
-    const active = prev.activeSignal || null;
-    const spot = Number(d?.spot);
-
-    if (active) {
-      // Case A: Reversal (PE -> CE or CE -> PE)
-      if (isDir && side !== active.bias) {
-        banners.push(`<b>🔄 TREND REVERSAL: EXIT ${esc(active.strike)} → NEW BIAS: ${side}</b> (${label})`);
-        reasons.push(`${label} REVERSAL ${active.bias} → ${side}`);
-        exitEvents.push({ key, exitReason: `REVERSAL_${active.bias}_TO_${side}`, spot });
-        continue;
-      }
-      // Case B: Momentum Lost (CE/PE -> NEUTRAL) — bypass silent NEUTRAL filter once
-      if (!isDir) {
-        const why = groupBreakdownNote(d, active.bias);
-        banners.push(
-          `<b>⚠️ TREND WEAKENED (EXIT / TRAIL): ${label} ${esc(active.strike)} (${active.bias} → NEUTRAL)</b>`
-          + (why ? `\n${esc(why)}` : ""),
-        );
-        reasons.push(`${label} WEAKENED ${active.bias} → NEUTRAL`);
-        exitEvents.push({ key, exitReason: "MOMENTUM_LOST_NEUTRAL", spot });
-        continue;
-      }
-      // Case C: Hard Stop-Loss Level Breached
-      const sl = Number(active.hardStopLoss);
-      const breached = sl > 0 && spot > 0 && (
-        (active.bias === "PE" && spot > sl) || (active.bias === "CE" && spot < sl)
-      );
-      if (breached) {
-        banners.push(
-          `<b>🛑 HARD STOP-LOSS BREACHED: EXIT ${esc(active.strike)} (Spot ${fmtNum(spot)} crossed ${fmtStrike(sl)})</b> (${label})`,
-        );
-        reasons.push(`${label} SL BREACHED (${active.strike})`);
-        slBreachedKeys.add(key);
-        exitEvents.push({ key, exitReason: "HARD_SL_BREACHED", spot });
-        continue;
-      }
-    }
-
-    if (!isDir) continue;
-    if (side !== prev.lastBias) reasons.push(`${label} ${prev.lastBias || "NEUTRAL"} → ${side}`);
-    else if (nowMs - (prev.lastSentAtMs || 0) >= GATE_COOLDOWN_MS) reasons.push(`${label} ${side} still active (15m refresh)`);
-  }
-
-  if (reasons.length) return { send: true, reason: reasons.join("; "), banners, slBreachedKeys: [...slBreachedKeys], exitEvents };
-  return { send: false, reason: directional ? "COOLDOWN" : "NEUTRAL", banners: [], slBreachedKeys: [], exitEvents };
-}
-
-function markGateSent(gate, alert, nowMs, decision) {
-  const slBreached = new Set(decision?.slBreachedKeys || []);
-  for (const [key] of GATE_INDICES) {
-    const d = alert?.[key];
-    const side = d?.bias?.side || "NEUTRAL";
-    const prev = gate[key] || emptyGateEntry();
-    if (slBreached.has(key) || (side !== "CE" && side !== "PE")) {
-      gate[key] = { lastBias: slBreached.has(key) ? side : "NEUTRAL", activeSignal: null, lastSentAtMs: nowMs };
-      continue;
-    }
-    const strike = d?.bias?.suggestedStrike || `${side}`;
-    const keepTime = prev.activeSignal?.bias === side && prev.activeSignal?.strike === strike
-      ? prev.activeSignal.firedAtIst
-      : (alert?.istTime || istTimeLabel());
-    gate[key] = {
-      lastBias: side,
-      activeSignal: {
-        bias: side,
-        strike,
-        entryTrigger: d?.bias?.entryTrigger || null,
-        hardStopLoss: parseHardStopLoss(d?.bias?.stopLoss),
-        firedAtIst: keepTime,
-      },
-      lastSentAtMs: nowMs,
+    const b = d?.bias || {};
+    return {
+      index: label,
+      side: b.side || "NEUTRAL",
+      bullCount: b.score?.bull ?? 0,
+      bearCount: b.score?.bear ?? 0,
+      spot: Number(d?.spot) > 0 ? Number(d.spot) : null,
+      strike: b.suggestedStrike || null,
+      entryTrigger: parseHardStopLoss(b.entryTrigger),
+      targetZone: b.targetZone ?? null,
+      hardStopLoss: parseHardStopLoss(b.stopLoss),
+      details: signalDetails(d, alert),
     };
-  }
+  }).filter((r) => r.spot !== null);
 }
 
 /* ---------- 9:11 pre-open picks graded against the close (POST_MARKET) ---------- */
@@ -1407,102 +1278,52 @@ async function runUpdateFeedOnce(options = {}) {
 
   const freshFno = Boolean(!fnoError && output.fnoAlert?.nifty);
   const phase = freshFno ? output.fnoAlert.phase : resolvePhase();
+  const nowMs = Date.now();
   let telegramSent = false;
   let skipReason = null;
+
   if (!freshFno) {
     skipReason = fnoError ? `FNO_ERROR: ${fnoError.message}` : "NO_FNO_DATA";
-  } else {
-    const nowMs = Date.now();
-    const todayIst = istDateString();
-    const nowTimeIst = istTimeLabel();
-    const gate = readGate(todayIst);
-    const decision = phase === "INTRADAY_5M" && !force
-      ? evaluateGate(output.fnoAlert, gate, nowMs)
-      : { send: true, reason: force ? "FORCED" : phase, banners: [], slBreachedKeys: [], exitEvents: [] };
-
+  } else if (phase === "INTRADAY_5M") {
+    // Intraday: no summary block. Only ENTRY / CONTINUE HOLDING / EXIT lines, one per event.
+    let lines = [];
     if (!dryRun) {
-      // 1. Update MFE, entry trigger activation, and milestone alerts for any currently open signals
-      const milestoneMessages = [];
-      for (const [key] of GATE_INDICES) {
-        const d = output.fnoAlert?.[key];
-        if (!d?.spot) continue;
-        const side = d?.bias?.side;
-        const activeBias = gate[key]?.activeSignal?.bias;
-        const edgeAligned = Boolean((side === "CE" || side === "PE") && (!activeBias || side === activeBias));
-        const milestone = updateOpenSignalTick({
-          indexName: key,
-          timeIst: nowTimeIst,
-          spot: d.spot,
-          edgeAligned,
-        });
-        if (milestone?.message && phase === "INTRADAY_5M") {
-          milestoneMessages.push(esc(milestone.message));
-        }
-      }
-      if (milestoneMessages.length) {
-        try {
-          await sendTelegramMessages(milestoneMessages);
-          result.milestoneAlerts = milestoneMessages;
-        } catch (err) {
-          console.warn(`Milestone Telegram alert failed: ${err.message}`);
-        }
-      }
-      // 2. Close signals triggered by Reversal, Momentum Lost, or Hard SL Breach
-      for (const ev of decision.exitEvents || []) {
-        const closed = onSignalClosed({ index: ev.key, timeIst: nowTimeIst, exitReason: ev.exitReason, exitSpot: ev.spot });
-        if (closed) decision.banners.push(esc(formatClosedSignalLine(closed)));
-      }
-      // 3. Auto-close any remaining open signals at/after 15:25 IST
-      if (istMinutes() >= 15 * 60 + 25) {
-        const spotsByIndex = {
-          NIFTY: output.fnoAlert?.nifty?.spot,
-          "BANK NIFTY": output.fnoAlert?.banknifty?.spot,
-          SENSEX: output.fnoAlert?.sensex?.spot,
-        };
-        const eodClosed = closeOpenSignalsAtEod({ timeIst: nowTimeIst, spotsByIndex });
-        for (const c of eodClosed) {
-          decision.banners.push(esc(formatClosedSignalLine(c)));
-        }
-        if (eodClosed.length && !decision.send) {
-          decision.send = true;
-          decision.reason = "EOD_SESSION_CLOSE";
-        }
-      } else {
-        // 4. Open/track any active CE or PE signals (unless SL just breached)
-        const slSet = new Set(decision.slBreachedKeys || []);
-        for (const [key] of GATE_INDICES) {
-          const d = output.fnoAlert?.[key];
-          const side = d?.bias?.side;
-          if ((side === "CE" || side === "PE") && !slSet.has(key)) {
-            onSignalTriggered({
-              dateIst: todayIst,
-              timeIst: nowTimeIst,
-              index: key,
-              bias: side,
-              strike: d.bias.suggestedStrike,
-              spot: d.spot,
-              entryTrigger: parseHardStopLoss(d.bias.entryTrigger),
-              targetZone: d.bias.targetZone,
-              hardStopLoss: parseHardStopLoss(d.bias.stopLoss),
-            });
-          }
-        }
-      }
+      lines = evaluateIntradaySignals(intradayEvaluationRows(output.fnoAlert), {
+        timeIst: istTimeLabel(),
+        nowMs,
+        dateIst: istDateString(),
+        eod: istMinutes() >= 15 * 60 + 25,
+      });
     }
-
-    result.telegramGate = decision;
+    result.intradayEvents = lines;
     if (dryRun) {
       skipReason = "DRY_RUN";
-    } else if (!decision.send) {
-      skipReason = decision.reason;
-      result.telegram = { skipped: true, reason: decision.reason };
-      console.log(`[TELEGRAM SKIPPED: NEUTRAL / COOLDOWN — saved to intraday-history.json] reason=${decision.reason}`);
+    } else if (!lines.length) {
+      skipReason = "NO_EVENTS";
+      result.telegram = { skipped: true, reason: "NO_EVENTS" };
     } else {
       try {
-        result.telegram = await sendTelegramMessages(buildTelegramMessages(output, decision.banners));
+        result.telegram = await sendTelegramMessages([lines.map((l) => esc(l)).join("\n")]);
         telegramSent = true;
-        markGateSent(gate, output.fnoAlert, nowMs, decision);
-        writeGate(gate);
+      } catch (err) {
+        result.telegram = { error: err.message };
+        skipReason = `TELEGRAM_ERROR: ${err.message}`;
+        console.warn(`Telegram alert failed: ${err.message}`);
+      }
+    }
+  } else {
+    // PRE_MARKET and POST_MARKET summaries send on every run. Any signal still open after the 15:25 close is closed here too.
+    let eodLines = [];
+    if (!dryRun && getOpenSignals().length) {
+      eodLines = evaluateIntradaySignals([], { timeIst: istTimeLabel(), nowMs, eod: true });
+    }
+    if (dryRun) {
+      skipReason = "DRY_RUN";
+    } else {
+      try {
+        result.telegram = await sendTelegramMessages(buildTelegramMessages(output, []));
+        telegramSent = true;
+        if (eodLines.length) await sendTelegramMessages([eodLines.map((l) => esc(l)).join("\n")]);
       } catch (err) {
         result.telegram = { error: err.message };
         skipReason = `TELEGRAM_ERROR: ${err.message}`;
@@ -1511,9 +1332,10 @@ async function runUpdateFeedOnce(options = {}) {
     }
   }
 
-  if (!dryRun && !inTrade) {
+  if (!dryRun) {
     const alert = freshFno ? output.fnoAlert : null;
     try {
+      // Every run (1-minute and cron) archives a snapshot to SQLite. The JSON/GitHub copy stays on cron runs only.
       result.history = await appendIntradayHistory({
         timestampIst: istTimeLabel(),
         dateIst: istDateString(),
@@ -1526,9 +1348,16 @@ async function runUpdateFeedOnce(options = {}) {
         nifty: indexRecord(alert?.nifty),
         banknifty: indexRecord(alert?.banknifty),
         sensex: indexRecord(alert?.sensex),
+        activeSignals: getOpenSignals().map((s) => ({
+          index: s.index,
+          bias: s.bias,
+          strike: s.strike,
+          status: s.status,
+          peakIndexPts: s.peakIndexPts,
+        })),
         telegramSent,
         skipReason,
-      });
+      }, { jsonArchive: !inTrade });
     } catch (err) {
       result.history = { error: err.message };
       console.warn(`Intraday history save failed: ${err.message}`);

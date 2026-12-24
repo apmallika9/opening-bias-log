@@ -71,7 +71,8 @@ export function istTimeLabel(date = new Date()) {
     day: "2-digit",
     hour: "2-digit",
     minute: "2-digit",
-    hour12: true,
+    // hour12: true renders 12:xx as "00" in en-GB; hourCycle h12 gives "12".
+    hourCycle: "h12",
   }).formatToParts(date);
   const get = (type) => parts.find((p) => p.type === type)?.value || "";
   return `${get("day")} ${get("month")} ${get("year")}, ${get("hour")}:${get("minute")} ${get("dayPeriod")} IST`;

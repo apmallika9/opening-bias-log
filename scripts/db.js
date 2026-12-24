@@ -172,11 +172,25 @@ function runLegacyImport() {
   console.log(`SQLite legacy import: ${counts.signals} signals, ${counts.trades} trades, ${counts.snapshots} snapshots`);
 }
 
+const MIGRATED_COLUMNS = [
+  ["bias_signals", "breakeven_alert_sent", "INTEGER DEFAULT 0"],
+  ["bias_signals", "target_alert_sent", "INTEGER DEFAULT 0"],
+  ["bias_signals", "last_continue_ms", "INTEGER DEFAULT 0"],
+  ["bias_signals", "details_json", "TEXT"],
+];
+
 function migrateSchema() {
-  const cols = new Set(db.prepare("PRAGMA table_info(bias_signals)").all().map((c) => c.name));
-  for (const col of ["breakeven_alert_sent", "target_alert_sent"]) {
-    if (!cols.has(col)) db.exec(`ALTER TABLE bias_signals ADD COLUMN ${col} INTEGER DEFAULT 0`);
+  for (const table of ["bias_signals"]) {
+    const cols = new Set(db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name));
+    for (const [t, col, type] of MIGRATED_COLUMNS) {
+      if (t === table && !cols.has(col)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${type}`);
+    }
   }
+}
+
+function parseJsonOrNull(text) {
+  if (!text) return null;
+  try { return JSON.parse(text); } catch { return null; }
 }
 
 // Returns null (and logs once) when better-sqlite3 can't load, so callers degrade instead of crashing the server.
@@ -233,6 +247,8 @@ function signalParams(s) {
     hit_25pt_scalp: s.hit25PtScalp ? 1 : 0,
     breakeven_alert_sent: s.breakevenAlertSent ? 1 : 0,
     target_alert_sent: s.targetAlertSent ? 1 : 0,
+    last_continue_ms: num(s.lastContinueMs) ?? 0,
+    details_json: s.details ? JSON.stringify(s.details) : null,
   };
 }
 
@@ -274,6 +290,8 @@ export function rowToSignal(r) {
     hit25PtScalp: Boolean(r.hit_25pt_scalp),
     breakevenAlertSent: Boolean(r.breakeven_alert_sent),
     targetAlertSent: Boolean(r.target_alert_sent),
+    lastContinueMs: Number(r.last_continue_ms) || 0,
+    details: parseJsonOrNull(r.details_json),
   };
 }
 
@@ -432,6 +450,10 @@ function pruneCutoffDate() {
 export function insertSnapshot(record) {
   if (!getDb()) return null;
   return db.transaction(() => {
+    // 1-minute runs and the 5-minute cron can land on the same minute; keep one row per IST timestamp.
+    const exists = db.prepare("SELECT 1 FROM intraday_snapshots WHERE time_ist = ? AND date_ist = ? LIMIT 1")
+      .get(str(record.timestampIst), str(record.dateIst));
+    if (exists) return { ok: true, duplicate: true, pruned: 0 };
     insertSnapshotRow(record);
     const pruned = db.prepare("DELETE FROM intraday_snapshots WHERE date_ist < ?").run(pruneCutoffDate()).changes;
     return { ok: true, pruned };

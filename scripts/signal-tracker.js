@@ -1,10 +1,9 @@
 import {
-  countOpenSignals,
   findOpenSignal,
-  listOpenSignals,
   insertSignal,
   iterateSignalRows,
   latestSignals,
+  listOpenSignals,
   openSignalIndices,
   readMeta,
   SIGNAL_DB_COLUMNS,
@@ -25,11 +24,17 @@ const SCALP_THRESHOLDS = {
   SENSEX: 80,
 };
 
+// Profit milestones (index points from the alert or trigger spot) that trigger a CONTINUE HOLDING line.
 const MILESTONE_THRESHOLDS = {
   NIFTY: { breakevenPts: 20, targetPts: 35 },
   "BANK NIFTY": { breakevenPts: 50, targetPts: 90 },
   SENSEX: { breakevenPts: 65, targetPts: 120 },
 };
+
+// While a signal stays OPEN and aligned, a CONTINUE HOLDING line is repeated at most this often.
+const CONTINUE_REMINDER_MS = 15 * 60 * 1000;
+const MIN_ENTRY_STRENGTH = 3;
+const BIAS_EMOJI = { CE: "🟢", PE: "🔴" };
 
 function normalizeIndex(index) {
   const raw = String(index || "").trim();
@@ -44,6 +49,8 @@ function numOrNull(v) {
 function round1(v) {
   return Math.round(v * 10) / 10;
 }
+
+const signed = (v) => (v > 0 ? `+${v}` : `${v}`);
 
 function summarize(row) {
   const closed = Number(row?.totalClosed) || 0;
@@ -68,13 +75,25 @@ export function normalizeIndexFilter(value) {
   return INDEX_LABELS[key] || null;
 }
 
-export function hasOpenSignals() {
-  return countOpenSignals() > 0;
-}
-
 export function getOpenSignals() {
   return listOpenSignals();
 }
+
+/* ---------- One-line Telegram formats ---------- */
+
+export function formatEntryLine({ index, bias, strike, strength }) {
+  return `🚀 ENTRY · ${index} · Bias ${bias} ${BIAS_EMOJI[bias]} · ${strike} · Strength ${strength}/4`;
+}
+
+export function formatContinueLine({ index, bias, strength, livePts }) {
+  return `🛡️ CONTINUE HOLDING · ${index} · Bias ${bias} ${BIAS_EMOJI[bias]} · Strength ${strength}/4 (${signed(livePts)} pts)`;
+}
+
+export function formatExitLine({ index, prevBias, strength, reason, capturedPts }) {
+  return `🏁 EXIT · ${index} · Bias ${prevBias} ${BIAS_EMOJI[prevBias]} · Strength ${strength}/4 (${reason} | ${signed(capturedPts ?? 0)} pts)`;
+}
+
+/* ---------- Signal lifecycle ---------- */
 
 export function onSignalTriggered({
   dateIst,
@@ -87,6 +106,8 @@ export function onSignalTriggered({
   entryTrigger = null,
   targetZone = null,
   hardStopLoss = null,
+  details = null,
+  nowMs = Date.now(),
 }) {
   const idx = normalizeIndex(index);
   const side = String(bias || "").toUpperCase();
@@ -102,7 +123,7 @@ export function onSignalTriggered({
   const optPrice = numOrNull(entryOptionPrice);
   const activated = trig ? (side === "CE" ? sp >= trig : sp <= trig) : true;
   const entry = {
-    id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+    id: `${nowMs.toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
     dateIst: dateIst || "",
     triggeredAtIst: timeIst || "",
     index: idx,
@@ -129,26 +150,16 @@ export function onSignalTriggered({
     hit25PtScalp: false,
     breakevenAlertSent: false,
     targetAlertSent: false,
+    // Starts the 15-minute CONTINUE HOLDING clock from entry.
+    lastContinueMs: nowMs,
+    details: details || null,
   };
 
   return insertSignal(entry) ? entry : null;
 }
 
-export function updateOpenSignalTick({
-  indexName,
-  index,
-  timeIst = "",
-  spot,
-  currentOptionPrice = null,
-  edgeAligned = false,
-}) {
-  const idx = normalizeIndex(indexName || index);
-  const sp = numOrNull(spot);
-  if (!sp) return null;
-
-  const open = findOpenSignal(idx);
-  if (!open) return null;
-
+// Tracks MFE and trigger activation on an open signal. Returns true when the row changed.
+function trackOpenSignal(open, sp, timeIst, currentOptionPrice) {
   let changed = false;
   if (!open.triggerActivated && open.entryTrigger) {
     const crossed = open.bias === "CE" ? sp >= open.entryTrigger : sp <= open.entryTrigger;
@@ -171,37 +182,153 @@ export function updateOpenSignalTick({
     open.bestOptionPrice = round1(opt);
     changed = true;
   }
-
-  let milestone = null;
-  if (open.triggerActivated) {
-    const baseSpot = open.activatedSpot ?? open.spotAtAlert;
-    const liveIndexPts = open.bias === "CE" ? round1(sp - baseSpot) : round1(baseSpot - sp);
-    const { breakevenPts, targetPts } = MILESTONE_THRESHOLDS[idx] || MILESTONE_THRESHOLDS.NIFTY;
-
-    if (!open.targetAlertSent && liveIndexPts >= targetPts) {
-      open.targetAlertSent = true;
-      open.breakevenAlertSent = true;
-      changed = true;
-      milestone = {
-        milestone: "TARGET_BOOK_PARTIAL",
-        message: `🎯 TARGET ZONE HIT (${idx} ${open.strike}): +${liveIndexPts} Index Pts secured! Book 50%–75% profits now and trail stop tightly on any runner.`,
-      };
-    } else if (!open.breakevenAlertSent && edgeAligned === true && liveIndexPts >= breakevenPts) {
-      open.breakevenAlertSent = true;
-      changed = true;
-      milestone = {
-        milestone: "TRAIL_BREAKEVEN",
-        message: `🛡️ CONTINUE HOLDING (${idx} ${open.strike}): +${liveIndexPts} Index Pts in profit & 4-Edge still aligned! Move SL to Cost (${baseSpot}) and hold for ${open.targetZone || "target"}.`,
-      };
-    }
-  }
-
   if (changed) updateSignal(open);
-  return milestone;
+  return changed;
 }
 
-export function onFiveMinTick(args) {
-  return updateOpenSignalTick(args);
+// Returns a CONTINUE HOLDING line when a profit milestone is first reached, or (with reminder) every 15 minutes.
+// Milestones are measured from the activation spot when the trigger fired, otherwise from the alert spot.
+function checkContinue(open, sp, nowMs, { reminder, strength }) {
+  const base = open.activatedSpot ?? open.spotAtAlert;
+  const livePts = round1(open.bias === "CE" ? sp - base : base - sp);
+  const { breakevenPts, targetPts } = MILESTONE_THRESHOLDS[open.index] || MILESTONE_THRESHOLDS.NIFTY;
+  let fire = false;
+
+  if (!open.targetAlertSent && livePts >= targetPts) {
+    open.targetAlertSent = true;
+    open.breakevenAlertSent = true;
+    fire = true;
+  } else if (!open.breakevenAlertSent && livePts >= breakevenPts) {
+    open.breakevenAlertSent = true;
+    fire = true;
+  } else if (reminder) {
+    // A signal with no stored clock starts one now instead of firing immediately.
+    if (!open.lastContinueMs) open.lastContinueMs = nowMs;
+    else if (nowMs - open.lastContinueMs >= CONTINUE_REMINDER_MS) fire = true;
+  }
+
+  if (!fire) {
+    updateSignal(open);
+    return null;
+  }
+  open.lastContinueMs = nowMs;
+  updateSignal(open);
+  return { line: formatContinueLine({ index: open.index, bias: open.bias, strength, livePts }), livePts };
+}
+
+function slBreached(open, sp) {
+  const sl = Number(open.hardStopLoss);
+  if (!(sl > 0) || !sp) return false;
+  return (open.bias === "PE" && sp > sl) || (open.bias === "CE" && sp < sl);
+}
+
+const strengthFor = (bias, row) => (bias === "CE" ? row?.bullCount : row?.bearCount) ?? 0;
+
+/**
+ * Applies one evaluation of every index to the open signals and returns the one-line Telegram events.
+ * rows: [{ index, side, bullCount, bearCount, spot, strike, entryTrigger, targetZone, hardStopLoss, details }]
+ * eod: close every open signal (15:25 IST) and open nothing new.
+ */
+export function evaluateIntradaySignals(rows, { timeIst = "", nowMs = Date.now(), dateIst = "", eod = false } = {}) {
+  const lines = [];
+  const byIndex = new Map(rows.map((r) => [normalizeIndex(r.index), r]));
+
+  if (eod) {
+    for (const open of listOpenSignals()) {
+      const r = byIndex.get(open.index);
+      const closed = onSignalClosed({
+        index: open.index,
+        timeIst,
+        exitReason: "EOD_SESSION_CLOSE",
+        exitSpot: r?.spot ?? null,
+      });
+      if (closed) {
+        lines.push(formatExitLine({
+          index: closed.index,
+          prevBias: closed.bias,
+          strength: strengthFor(closed.bias, r),
+          reason: "EOD_SESSION_CLOSE",
+          capturedPts: closed.capturedIndexPts,
+        }));
+      }
+    }
+    return lines;
+  }
+
+  for (const r of rows) {
+    const idx = normalizeIndex(r.index);
+    const side = r.side === "CE" || r.side === "PE" ? r.side : "NEUTRAL";
+    const sp = numOrNull(r.spot);
+    const open = findOpenSignal(idx);
+
+    if (open) {
+      const breached = slBreached(open, sp);
+      if (breached || side !== open.bias) {
+        const reason = breached
+          ? "HARD_SL_BREACHED"
+          : side === "NEUTRAL" ? "MOMENTUM_LOST_NEUTRAL" : `REVERSAL_${open.bias}_TO_${side}`;
+        const closed = onSignalClosed({ index: idx, timeIst, exitReason: reason, exitSpot: sp });
+        if (closed) {
+          lines.push(formatExitLine({
+            index: idx,
+            prevBias: open.bias,
+            strength: strengthFor(open.bias, r),
+            reason,
+            capturedPts: closed.capturedIndexPts,
+          }));
+        }
+        // No re-entry on the same minute after a hard stop; a reversal may open the new side below.
+        if (breached) continue;
+      } else {
+        // Still aligned: track MFE and check milestones / 15-minute reminder.
+        trackOpenSignal(open, sp, timeIst, null);
+        const cont = checkContinue(open, sp, nowMs, { reminder: true, strength: strengthFor(open.bias, r) });
+        if (cont) lines.push(cont.line);
+        continue;
+      }
+    }
+
+    const strength = strengthFor(side, r);
+    // Never open a signal that is already beyond its own stop (prevents enter/stop-out churn every minute).
+    if (slBreached({ bias: side, hardStopLoss: r.hardStopLoss }, sp)) continue;
+    if ((side === "CE" || side === "PE") && strength >= MIN_ENTRY_STRENGTH) {
+      const entry = onSignalTriggered({
+        dateIst,
+        timeIst,
+        index: idx,
+        bias: side,
+        strike: r.strike,
+        spot: sp,
+        entryTrigger: r.entryTrigger,
+        targetZone: r.targetZone,
+        hardStopLoss: r.hardStopLoss,
+        details: r.details,
+        nowMs,
+      });
+      if (entry) {
+        lines.push(formatEntryLine({ index: idx, bias: side, strike: r.strike || side, strength }));
+      }
+    }
+  }
+  return lines;
+}
+
+/**
+ * Live-tick path (called per KiteTicker tick by ws-watcher): updates MFE and returns a CONTINUE HOLDING
+ * line on a first-time milestone. Never sends reminders, so ticks can't spam.
+ */
+export function updateOpenSignalTick({ indexName, index, timeIst = "", spot, currentOptionPrice = null, edgeAligned = false, strength = null }) {
+  const idx = normalizeIndex(indexName || index);
+  const sp = numOrNull(spot);
+  if (!sp) return null;
+
+  const open = findOpenSignal(idx);
+  if (!open) return null;
+  trackOpenSignal(open, sp, timeIst, currentOptionPrice);
+  if (!edgeAligned) return null;
+
+  const cont = checkContinue(open, sp, Date.now(), { reminder: false, strength: strength ?? 0 });
+  return cont ? { milestone: "CONTINUE_HOLDING", message: cont.line } : null;
 }
 
 export function onSignalClosed({ index, timeIst = "", exitReason = "CLOSED", exitSpot, exitOptionPrice = null }) {
@@ -256,14 +383,6 @@ export function closeOpenSignalsAtEod({ timeIst = "", spotsByIndex = {}, optionP
     if (res) closed.push(res);
   }
   return closed;
-}
-
-export function formatClosedSignalLine(s) {
-  if (!s) return "";
-  const sign = (v) => (v > 0 ? `+${v}` : `${v}`);
-  const opt = s.capturedOptionPts !== null ? ` · Opt ${sign(s.capturedOptionPts)} pts` : "";
-  const scalp = s.hit25PtScalp ? " ✅ Scalp Hit" : "";
-  return `📊 Signal Closed (${s.index} ${s.strike}): Secured ${sign(s.capturedIndexPts)} pts (Peak ${sign(s.peakIndexPts)} pts${opt})${scalp}`;
 }
 
 export function getSignalPerformance(options = 50) {

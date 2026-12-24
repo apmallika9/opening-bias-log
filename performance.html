@@ -207,9 +207,12 @@
               <th class="num">Peak Pts</th>
               <th class="num">Opt Pts</th>
               <th>Scalp</th>
+              <th>Target</th>
+              <th class="num">Stop Loss</th>
+              <th>Context</th>
             </tr>
           </thead>
-          <tbody id="ledger"><tr><td colspan="19" class="empty">Loading…</td></tr></tbody>
+          <tbody id="ledger"><tr><td colspan="22" class="empty">Loading…</td></tr></tbody>
         </table>
       </div>
     </section>
@@ -304,9 +307,22 @@
         </div>`).join("");
     }
 
+    // Compact context from the details stored at entry: PCR, Max Pain, VWAP side, Basis, Heavyweights, 4-Edge summary.
+    function contextText(d) {
+      if (!d) return "—";
+      const parts = [];
+      if (d.pcr != null) parts.push(`PCR ${fmt(d.pcr)}`);
+      if (d.maxPain != null) parts.push(`MP ${fmt(d.maxPain)}`);
+      if (d.vwap != null) parts.push(`VWAP ${fmt(d.vwap)} (${d.aboveVwap ? "above" : "below"})`);
+      if (d.basis != null) parts.push(`Basis ${fmt(d.basis)}`);
+      if (d.heavyweightsTotal) parts.push(`HW ${d.heavyweightsGreen}/${d.heavyweightsTotal}`);
+      if (d.edgeSummary) parts.push(escapeHtml(d.edgeSummary));
+      return parts.length ? parts.join(" · ") : "—";
+    }
+
     function renderLedger(signals) {
       if (!signals.length) {
-        els.ledger.innerHTML = '<tr><td colspan="19" class="empty">No signals match these filters yet.</td></tr>';
+        els.ledger.innerHTML = '<tr><td colspan="22" class="empty">No signals match these filters yet.</td></tr>';
         return;
       }
       els.ledger.innerHTML = signals.map((s) => `
@@ -330,6 +346,9 @@
           <td class="num">${signed(s.peakIndexPts)}</td>
           <td class="num">${signed(s.capturedOptionPts)}</td>
           <td>${s.status === "CLOSED" ? (s.hit25PtScalp ? "✅" : "❌") : "—"}</td>
+          <td>${escapeHtml(s.targetZone || s.details?.targetZone) || "—"}</td>
+          <td class="num">${fmt(s.hardStopLoss)}</td>
+          <td>${contextText(s.details)}</td>
         </tr>`).join("");
     }
 

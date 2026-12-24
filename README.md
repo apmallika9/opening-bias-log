@@ -23,8 +23,8 @@ npm start
 - `GET /` and `GET /index.html` (the app)
 - `GET /health`
 - `GET /market-feed.json`
-- `GET /intraday-history?date=YYYY-MM-DD` (the 5-minute snapshot log; omit `date` for all kept days)
-- `POST /trigger` with header `x-trigger-secret: <TRIGGER_SECRET>` (add `?force=1` to bypass the time window and the Telegram gate)
+- `GET /intraday-history?date=YYYY-MM-DD` (the intraday snapshot log; omit `date` for all kept days)
+- `POST /trigger` with header `x-trigger-secret: <TRIGGER_SECRET>` (add `?force=1` to bypass the time window)
 - `POST /nightly-prep` with the same header
 
 `npm run nightly-prep -- --dry-run` previews the nightly wrap locally without sending Telegram.
@@ -35,7 +35,7 @@ npm start
 2. On the web service, set **Custom Start Command** to `npm start` and **Healthcheck Path** to `/health` in the dashboard (`railway.toml` does not set them, so the cron service isn't affected).
 3. Add the environment variables below.
 4. Generate a public domain for the web service and open it. That URL is the app.
-5. Create a cron service (for example `fno-cron-worker`) from the same repo with start command `npm run trigger` and the 5-minute schedule below. Give it `FEED_SERVER_URL` (the web service URL) and `TRIGGER_SECRET`.
+5. Create a cron service (for example `fno-cron-worker`) from the same repo with start command `npm run trigger` and the 15-minute schedule below. Give it `FEED_SERVER_URL` (the web service URL) and `TRIGGER_SECRET`.
 6. Create a second cron service (for example `nightly-prep-worker`) with start command `npm run nightly-prep`, schedule `32 15 * * 1-5` (9:02 PM IST), and the same `FEED_SERVER_URL` and `TRIGGER_SECRET`. Railway allows one schedule per service, which is why it is separate.
 7. Create a third cron service (for example `preopen-movers-worker`) with start command `npm run preopen-movers`, schedule `41 3 * * 1-5` (9:11 AM IST), and the same `FEED_SERVER_URL` and `TRIGGER_SECRET`.
 8. Create a fourth cron service (for example `preopen-review-worker`) with start command `npm run preopen-review`, schedule `10 10 * * 1-5` (3:40 PM IST), and the same `FEED_SERVER_URL` and `TRIGGER_SECRET`.
@@ -47,33 +47,38 @@ Cron services must call the web service (`/trigger`, `/nightly-prep`) and never 
 Use one Railway cron expression (UTC, Monday–Friday):
 
 ```text
-1,6,11,16,21,26,31,36,41,46,51,56 3-10 * * 1-5
+*/15 3-10 * * 1-5
 ```
 
-It fires every 5 minutes, at IST minutes ending in 1 or 6 (`:01`, `:06`, … `:56`). Runs before 09:00 or after 15:50 IST exit cleanly without doing anything (both `npm run trigger` and `POST /trigger` check), so the effective runs are **9:01 AM through 3:46 PM IST**. Pass `--force` to `npm run trigger` or `npm run update-feed` to bypass the window and the Telegram gate for a manual test. `--dry-run` always runs, never sends Telegram, and doesn't write the history log. The page's manual "Live F&O" button always forces.
+It fires every 15 minutes, at IST :00, :15, :30 and :45, as a fallback. During market hours the 1-minute loop inside the web service (see [Intraday alerts](#intraday-alerts-one-line-each)) does the intraday work, so the cron mainly covers the pre-market and post-market summaries and recovery after an outage. Runs before 09:00 or after 15:50 IST exit cleanly without doing anything (both `npm run trigger` and `POST /trigger` check), so the effective cron runs are **9:00 AM through 3:45 PM IST**. Pass `--force` to `npm run trigger` or `npm run update-feed` to bypass the window for a manual test. `--dry-run` always runs, never sends Telegram, and doesn't write the history. The page's manual "Live F&O" button always forces.
 
 | IST time | Phase | Telegram |
 | --- | --- | --- |
 | 09:00–09:14 | `PRE_MARKET` | 🌅 PRE-MARKET CHECK, every run |
-| 09:15–15:35 | `INTRADAY_5M` | 📊 5-MIN F&O PULSE, only when the gate below passes |
+| 09:15–15:35 | `INTRADAY_5M` | 🚀 / 🛡️ / 🏁 one-line events per index, only when a signal event happens |
 | 15:36–15:50 | `POST_MARKET` | 🏁 POST-MARKET EOD WRAP, every run |
 
 `ALERT_PHASE=INTRADAY_15M` is still accepted and treated as `INTRADAY_5M`.
 
-### Intraday Telegram gate
+### Intraday alerts (one line each)
 
-Every intraday run refreshes `market-feed.json` and the history log, but Telegram only fires when there is clear directional activity. A run sends when at least one of NIFTY, BANKNIFTY or SENSEX has a `CE` or `PE` bias **and** either:
+The 1-minute loop runs the full feed (option chains, 4-Edge, signal events) every 60 seconds between 09:15 and 15:30 IST, but only while the ticker is enabled. A run is skipped if another run is in progress or one finished in the last 45 seconds. Each run's signal events go to Telegram as one line per event per index. There are no snapshot or trade-plan messages intraday:
 
-- that index's bias differs from its bias at the last alert (for example `NEUTRAL → PE` or `CE → PE`), or
-- at least 15 minutes have passed since the last alert.
+- `🚀 ENTRY · NIFTY · Bias CE 🟢 · 24000 CE · Strength 3/4`: a signal opens when the bias side has at least 3 of 4 groups agreeing. It is not opened if the spot is already beyond the stop.
+- `🛡️ CONTINUE HOLDING · NIFTY · Bias CE 🟢 · Strength 3/4 (+20 pts)`: fires at a profit milestone (NIFTY +20 / +35, BANK NIFTY +50 / +90, SENSEX +65 / +120 points) or at most once every 15 minutes while the signal stays open. Milestones are measured from the activation spot when the entry trigger fired, otherwise from the spot when the signal opened.
+- `🏁 EXIT · NIFTY · Bias CE 🟢 · Strength 0/4 (REVERSAL_CE_TO_PE | +30 pts)`: fires on a reversal (`REVERSAL_{old}_TO_{new}`), on weakening below 3/4 (`MOMENTUM_LOST_NEUTRAL`), on a hard stop-loss breach (`HARD_SL_BREACHED`, checked on every KiteTicker tick and every feed run), or at the 15:25 IST close (`EOD_SESSION_CLOSE`).
 
-Otherwise the run logs `[TELEGRAM SKIPPED: NEUTRAL / COOLDOWN — saved to intraday-history.json]` and records the skip reason. The gate state (`{ dateIst, nifty: { lastBias, lastSentAtMs }, banknifty: { … } }`) lives in `telegram-gate-state.json` in the OS temp directory and resets each IST day. A redeploy also resets it, so the first directional run after a redeploy always alerts.
+Every signal line is stored in SQLite (see below), so the detailed entry trigger, target zone, hard stop-loss, VWAP, basis, heavyweights, and MFE can be viewed on `performance.html` without any extra Telegram traffic.
 
-### Intraday history (`intraday-history.json`)
+`PRE_MARKET` and `POST_MARKET` summaries are still sent on their cron runs (09:00–09:14 and 15:36–15:50 IST). The old `telegram-gate-state.json` file in the OS temp directory is no longer used for intraday alerts.
 
-Every non-dry run appends one entry to `intraday-history.json` in the repo root: `timestampIst`, `dateIst`, `phase`, `vix`, heavyweights green/total, and for each of NIFTY, BANKNIFTY and SENSEX the spot, Max Pain, PCR and its change, near and outer walls, bias side, score, group votes, and 4-edge metrics (basis, basis change and trend, future vs VWAP, depth ratio, straddle value and % change, pinning). Each entry also records `telegramSent` and `skipReason` (`NEUTRAL`, `COOLDOWN`, `FNO_ERROR: …`, or `TELEGRAM_ERROR: …`). Only the last 7 trading days are kept.
+### Intraday history (SQLite + `intraday-history.json`)
 
-When `GITHUB_TOKEN` is set, the file is synced after every run through the GitHub Contents API to the `intraday-history` branch (override with `INTRADAY_HISTORY_BRANCH`). Keeping it off `main` avoids a commit to the deploy branch every 5 minutes. After a redeploy wipes the disk, the file is restored from that branch on the next run or read.
+Every non-dry run, including each 1-minute run, writes one row to the `intraday_snapshots` table in `trading.db` (`/data/trading.db` on Railway). The row holds the spot, Max Pain, PCR, walls, 4-Edge metrics, bias side and strength for each of NIFTY, BANKNIFTY and SENSEX, plus `telegramSent` and `skipReason`. Two rows with the same IST timestamp are stored once. Signal lifecycle rows go to `bias_signals` with the entry trigger, target zone, hard stop-loss, the context in `details_json` (VWAP, basis, heavyweights, PCR, Max Pain, 4-Edge summary), and the milestone flags. SQLite keeps snapshots for 30 days.
+
+The JSON file below is written by cron runs only, so the 1-minute runs don't rewrite it. It keeps the last 7 trading days of entries in the repo root: `timestampIst`, `dateIst`, `phase`, `vix`, heavyweights green/total, and for each index the spot, Max Pain, PCR and its change, near and outer walls, bias side, score, group votes, and 4-edge metrics (basis, basis change and trend, future vs VWAP, depth ratio, straddle value and % change, pinning). Each entry also records `telegramSent` and `skipReason` (`NEUTRAL`, `FNO_ERROR: …`, or `TELEGRAM_ERROR: …`).
+
+When `GITHUB_TOKEN` is set, the file is synced after every cron run (not the 1-minute runs) through the GitHub Contents API to the `intraday-history` branch (override with `INTRADAY_HISTORY_BRANCH`). Keeping it off `main` avoids a commit to the deploy branch on every run. After a redeploy wipes the disk, the file is restored from that branch on the next run or read.
 
 Read it with `GET /intraday-history?date=2026-12-22` (one IST day) or `GET /intraday-history` (all kept days). The response is `{ ok, date, count, entries }`.
 
@@ -98,7 +103,7 @@ The bias needs 3 of 4 groups to agree, otherwise it is `NEUTRAL / NO TRADE`. A 6
 | Futures | Basis expanding and future above VWAP | Basis compressing and future below VWAP |
 | Breadth | At least 4/6 heavyweights green and buy depth > sell depth | At most 2/6 green and sell depth > buy depth |
 
-Every run that sends (see the gate above) sends two Telegram messages back to back. The first is the snapshot: VIX, heavyweights, and each index's option chain plus edge lines. The second is the trade plan, starting with `🎯 BIAS: CE` / `PE` / `NEUTRAL / NO TRADE`, and shows the suggested strike, entry trigger, target zone, hard stop-loss, and a one-line 4-edge summary. CE suggests the ITM strike just below spot and PE the strike just above (50-point steps for Nifty, 100 for Bank Nifty and Sensex). Nifty and Bank Nifty enter on a 5-min close beyond the near wall and target the next strikes toward the outer wall, with the hard stop-loss 80 / 200 points back from the trigger. SENSEX uses a ±700-point near-wall band and fixed offsets: entry at near call wall + 30 (CE) or near put wall − 30 (PE), target 150–250 points beyond entry, hard stop-loss 250 points back from entry. If the BFO download or SENSEX quotes fail, the SENSEX block shows as unavailable (`fnoAlert.sensexError`) and NIFTY / BANKNIFTY still go out. NEUTRAL says "NONE — Stay Flat" and lists the breakout and breakdown strikes.
+PRE_MARKET and POST_MARKET runs send two Telegram messages back to back. Intraday runs send only the one-line events above. The first is the snapshot: VIX, heavyweights, and each index's option chain plus edge lines. The second is the trade plan, starting with `🎯 BIAS: CE` / `PE` / `NEUTRAL / NO TRADE`, and shows the suggested strike, entry trigger, target zone, hard stop-loss, and a one-line 4-edge summary. CE suggests the ITM strike just below spot and PE the strike just above (50-point steps for Nifty, 100 for Bank Nifty and Sensex). Nifty and Bank Nifty enter on a 5-min close beyond the near wall and target the next strikes toward the outer wall, with the hard stop-loss 80 / 200 points back from the trigger. SENSEX uses a ±700-point near-wall band and fixed offsets: entry at near call wall + 30 (CE) or near put wall − 30 (PE), target 150–250 points beyond entry, hard stop-loss 250 points back from entry. If the BFO download or SENSEX quotes fail, the SENSEX block shows as unavailable (`fnoAlert.sensexError`) and NIFTY / BANKNIFTY still go out. NEUTRAL says "NONE — Stay Flat" and lists the breakout and breakdown strikes.
 
 ### NIFTY 50 live watch (`/watch.html`)
 
@@ -139,7 +144,7 @@ Executor status is included in `/ws-watcher/status` and the SSE stream, and is a
 
 `npm run preopen-movers` runs once on weekdays at 9:11 AM IST, after NSE's pre-open session has settled and before the 9:15 bell. It quotes the same liquid stock futures' cash lines (`NSE:SYMBOL`), ranks the Top 5 gainers and losers by gap versus the previous close, tags each with last night's OI buildup, and saves the result as `fnoAlert.preOpenMovers`. It then sends a short 🌅 Telegram message.
 
-If the quotes don't carry today's trade date (pre-open not published yet, or a market holiday), the job skips without saving or sending. Pass `--force` to override. Each 5-minute run keeps today's pre-open movers and drops yesterday's. `--dry-run` previews without saving or sending.
+If the quotes don't carry today's trade date (pre-open not published yet, or a market holiday), the job skips without saving or sending. Pass `--force` to override. Each run keeps today's pre-open movers and drops yesterday's. `--dry-run` previews without saving or sending.
 
 ### Pre-open vs close review (3:40 PM IST)
 
