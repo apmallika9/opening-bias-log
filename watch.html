@@ -292,8 +292,43 @@
     .structure-row { font-size: 0.88rem; margin-top: 4px; }
     .structure-bear { color: #f87171; }
     .structure-bull { color: var(--ok); }
-    .pdh-strip { display: flex; flex-wrap: wrap; gap: 8px 18px; font-size: 0.86rem; margin: 0 0 14px; }
+    .pdh-strip { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 10px; font-size: 0.86rem; margin: 0 0 14px; }
     .pdh-strip strong { color: var(--text); }
+    .pdh-item { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 8px 12px; }
+    @keyframes structurePulse {
+      0%, 100% { box-shadow: 0 0 0 0 var(--pulse-glow, rgba(245, 158, 11, 0.45)); }
+      50% { box-shadow: 0 0 14px 3px var(--pulse-glow, rgba(245, 158, 11, 0.45)); }
+    }
+    .structure-pill {
+      display: block;
+      width: 100%;
+      padding: 6px 10px;
+      margin-top: 6px;
+      border-radius: 8px;
+      font-weight: 700;
+      font-size: 12px;
+      line-height: 1.35;
+      border: 1px solid currentColor;
+      animation: structurePulse 1.4s ease-in-out 3;
+    }
+    .structure-pill-bear {
+      color: #fca5a5;
+      border-color: #ef4444;
+      background: rgba(239, 68, 68, 0.14);
+      --pulse-glow: rgba(239, 68, 68, 0.55);
+    }
+    .structure-pill-bull {
+      color: #6ee7b7;
+      border-color: #10b981;
+      background: rgba(16, 185, 129, 0.14);
+      --pulse-glow: rgba(16, 185, 129, 0.55);
+    }
+    .structure-pill-inside {
+      color: #fcd34d;
+      border-color: #f59e0b;
+      background: rgba(245, 158, 11, 0.15);
+      --pulse-glow: rgba(245, 158, 11, 0.55);
+    }
   </style>
 </head>
 <body>
@@ -1037,10 +1072,23 @@
     }
 
     const STRUCTURE_TITLES = { NIFTY: "NIFTY", BANKNIFTY: "BANK NIFTY", SENSEX: "SENSEX" };
+    const STRUCTURE_LABELS = {
+      DOWNTREND_LH_LL: "🔴 DOWNTREND (Lower High · Lower Low) → Favor PE · Avoid Early CE",
+      BEARISH_INSIDE_CONTINUATION: "⚠️ BEARISH INSIDE DAY → Favor PE Below PDL · Avoid Early CE",
+      UPTREND_HH_HL: "🟢 UPTREND (Higher High · Higher Low) → Favor CE · Avoid Early PE",
+      BULLISH_INSIDE_CONTINUATION: "🟢 BULLISH INSIDE DAY → Favor CE Above PDH · Avoid Early PE",
+    };
 
     function structureToneClass(tag) {
       if (tag === "BEARISH_INSIDE_CONTINUATION" || tag === "DOWNTREND_LH_LL") return "structure-bear";
       if (tag === "BULLISH_INSIDE_CONTINUATION" || tag === "UPTREND_HH_HL") return "structure-bull";
+      return "";
+    }
+
+    function structurePillClass(tag) {
+      if (tag === "BEARISH_INSIDE_CONTINUATION" || tag === "BULLISH_INSIDE_CONTINUATION") return "structure-pill-inside";
+      if (tag === "DOWNTREND_LH_LL") return "structure-pill-bear";
+      if (tag === "UPTREND_HH_HL") return "structure-pill-bull";
       return "";
     }
 
@@ -1051,8 +1099,13 @@
       const strip = document.getElementById("pdh-strip");
       const banner = document.getElementById("structure-banner");
       if (strip) {
-        strip.innerHTML = entries.map(([k, s]) => `<span><strong>${STRUCTURE_TITLES[k]}</strong> PDH <strong>${fmt(s.pdh, 1)}</strong> · PDL <strong>${fmt(s.pdl, 1)}</strong>${
-          s.structureTag && s.structureTag !== "NONE" ? ` · <span class="${structureToneClass(s.structureTag)}">${escapeHtml(s.structureTag.replace(/_/g, " "))}</span>` : ""}</span>`).join("");
+        strip.innerHTML = entries.map(([k, s]) => {
+          const pillLabel = s.structureTag ? STRUCTURE_LABELS[s.structureTag] : null;
+          const pill = pillLabel
+            ? `<div class="structure-pill ${structurePillClass(s.structureTag)}">${escapeHtml(pillLabel)}</div>`
+            : "";
+          return `<div class="pdh-item"><div><strong>${STRUCTURE_TITLES[k]}</strong> · PDH <strong>${fmt(s.pdh, 1)}</strong> · PDL <strong>${fmt(s.pdl, 1)}</strong></div>${pill}</div>`;
+        }).join("");
         strip.hidden = !entries.length;
       }
       if (!banner) return;

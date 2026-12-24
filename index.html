@@ -414,6 +414,40 @@
     .structure-row b { color: var(--text); }
     .structure-bear { color: #f87171; }
     .structure-bull { color: var(--ok); }
+    @keyframes structurePulse {
+      0%, 100% { box-shadow: 0 0 0 0 var(--pulse-glow, rgba(245, 158, 11, 0.45)); }
+      50% { box-shadow: 0 0 14px 3px var(--pulse-glow, rgba(245, 158, 11, 0.45)); }
+    }
+    .structure-pill {
+      display: block;
+      width: 100%;
+      padding: 6px 10px;
+      margin: 6px 0 8px;
+      border-radius: 8px;
+      font-weight: 700;
+      font-size: 12px;
+      line-height: 1.35;
+      border: 1px solid currentColor;
+      animation: structurePulse 1.4s ease-in-out 3;
+    }
+    .structure-pill-bear {
+      color: #fca5a5;
+      border-color: #ef4444;
+      background: rgba(239, 68, 68, 0.14);
+      --pulse-glow: rgba(239, 68, 68, 0.55);
+    }
+    .structure-pill-bull {
+      color: #6ee7b7;
+      border-color: #10b981;
+      background: rgba(16, 185, 129, 0.14);
+      --pulse-glow: rgba(16, 185, 129, 0.55);
+    }
+    .structure-pill-inside {
+      color: #fcd34d;
+      border-color: #f59e0b;
+      background: rgba(245, 158, 11, 0.15);
+      --pulse-glow: rgba(245, 158, 11, 0.55);
+    }
   </style>
 </head>
 <body>
@@ -1077,6 +1111,12 @@
     const STRUCTURE_KEYS = { "NIFTY": "NIFTY", "BANK NIFTY": "BANKNIFTY", "SENSEX": "SENSEX" };
     const BEARISH_TAGS = ["BEARISH_INSIDE_CONTINUATION", "DOWNTREND_LH_LL"];
     const BULLISH_TAGS = ["BULLISH_INSIDE_CONTINUATION", "UPTREND_HH_HL"];
+    const STRUCTURE_LABELS = {
+      DOWNTREND_LH_LL: "🔴 DOWNTREND (Lower High · Lower Low) → Favor PE · Avoid Early CE",
+      BEARISH_INSIDE_CONTINUATION: "⚠️ BEARISH INSIDE DAY → Favor PE Below PDL · Avoid Early CE",
+      UPTREND_HH_HL: "🟢 UPTREND (Higher High · Higher Low) → Favor CE · Avoid Early PE",
+      BULLISH_INSIDE_CONTINUATION: "🟢 BULLISH INSIDE DAY → Favor CE Above PDH · Avoid Early PE",
+    };
 
     function structureFor(title, feed = lastFnoFeed) {
       return feed?.priceStructure?.indices?.[STRUCTURE_KEYS[title]] || null;
@@ -1088,13 +1128,24 @@
       return "";
     }
 
+    function structurePillClass(tag) {
+      if (tag === "BEARISH_INSIDE_CONTINUATION" || tag === "BULLISH_INSIDE_CONTINUATION") return "structure-pill-inside";
+      if (tag === "DOWNTREND_LH_LL") return "structure-pill-bear";
+      if (tag === "UPTREND_HH_HL") return "structure-pill-bull";
+      return "";
+    }
+
+    function renderStructurePill(title) {
+      const s = structureFor(title);
+      const label = s?.structureTag ? STRUCTURE_LABELS[s.structureTag] : null;
+      if (!label) return "";
+      return `<div class="structure-pill ${structurePillClass(s.structureTag)}">${escapeHtml(label)}</div>`;
+    }
+
     function renderStructureMetric(title) {
       const s = structureFor(title);
       if (!s) return "";
-      const tag = s.structureTag && s.structureTag !== "NONE"
-        ? ` · <span class="${structureToneClass(s.structureTag)}">${escapeHtml(s.structureTag.replace(/_/g, " "))}</span>`
-        : "";
-      return `<div class="fno-metric">PDH: <strong>${formatNum(s.pdh, 1)}</strong> · PDL: <strong>${formatNum(s.pdl, 1)}</strong> · PDC: <strong>${formatNum(s.pdc, 1)}</strong>${tag}</div>`;
+      return `<div class="fno-metric">PDH: <strong>${formatNum(s.pdh, 1)}</strong> · PDL: <strong>${formatNum(s.pdl, 1)}</strong> · PDC: <strong>${formatNum(s.pdc, 1)}</strong></div>`;
     }
 
     // Shown before 09:30 IST only, and only for the latest completed session (pdDate before today, within 5 days).
@@ -1123,11 +1174,12 @@
     function renderIndexCard(title, data) {
       if (fnoLayout === "B") return renderIndexCardB(title, data);
       if (!data) {
-        return `<div class="fno-index"><h3>${title}</h3><p class="sub">No option-chain snapshot yet.</p>${renderStructureMetric(title)}</div>`;
+        return `<div class="fno-index"><h3>${title}</h3>${renderStructurePill(title)}<p class="sub">No option-chain snapshot yet.</p>${renderStructureMetric(title)}</div>`;
       }
       return `
         <div class="fno-index">
           <h3>${title} · Exp ${escapeHtml(data.expiry || "—")}</h3>
+          ${renderStructurePill(title)}
           ${renderBiasBadge(data.bias)}
           <div class="fno-metric">Spot: <strong>${formatNum(data.spot)}</strong> · Max Pain: <strong>${escapeHtml(String(data.maxPain ?? "—"))}</strong> (${signedInt(data.maxPainDistance)} pts)</div>
           ${renderStructureMetric(title)}
@@ -1211,7 +1263,7 @@
 
     function renderIndexCardB(title, data) {
       if (!data) {
-        return `<div class="fnob-card"><div class="fnob-title">${title}</div><p class="sub">No option-chain snapshot yet.</p>${renderStructureMetric(title)}</div>`;
+        return `<div class="fnob-card"><div class="fnob-title">${title}</div>${renderStructurePill(title)}<p class="sub">No option-chain snapshot yet.</p>${renderStructureMetric(title)}</div>`;
       }
       const bias = data.bias || {};
       const side = ["CE", "PE"].includes(bias.side) ? bias.side : "NEUTRAL";
@@ -1276,6 +1328,7 @@
             <span class="fnob-exp">Exp ${escapeHtml(data.expiry || "—")}</span>
             <span class="fnob-spot">${formatNum(data.spot)}</span>
           </div>
+          ${renderStructurePill(title)}
           <div class="fnob-verdict fnob-${side.toLowerCase()}">
             <div class="fnob-bias">${emoji} ${escapeHtml(bias.label || side)} <small>${score}</small></div>
             ${planHtml}
