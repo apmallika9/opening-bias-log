@@ -232,11 +232,12 @@ const server = http.createServer(async (req, res) => {
   if (req.method === "GET" && url.pathname === "/simulate") {
     const q = url.searchParams;
     try {
-      const result = simulateDay({
+      const result = await simulateDay({
         date: q.get("date") || undefined,
         index: q.get("index") || "ALL",
         minStrength: q.get("minStrength") ?? 3,
         slPts: q.get("slPts") ?? undefined,
+        slMultiplier: q.get("slMultiplier") ?? undefined,
         trailPts: q.get("trailPts") ?? undefined,
       });
       send(res, result.ok ? 200 : 400, result);

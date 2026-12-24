@@ -8,9 +8,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { ROOT } from "./feed-store.js";
-import { istDateString } from "./kite-auth.js";
+import { getKiteSession, istDateString } from "./kite-auth.js";
+import { loadBfoInstruments, loadNfoInstruments, nearestFuture } from "./kite-data.js";
 import { fmtStrike } from "./format.js";
-import { listSnapshotDates, readSnapshotRowsForDate } from "./db.js";
+import { insertSnapshot, listSnapshotDates, readSnapshotRowsForDate } from "./db.js";
 import {
   MILESTONE_THRESHOLDS,
   SCALP_THRESHOLDS,
@@ -18,15 +19,28 @@ import {
   formatEntryLine,
   formatExitLine,
 } from "./signal-tracker.js";
-import { INDEX_CONFIG } from "./update-feed.js";
+import { INDEX_CONFIG } from "./index-config.js";
+
+export function parseTimeMinutes(label) {
+  const m = String(label || "").match(/(\d{1,2}):(\d{2})(?::\d{2})?\s*([ap])?\.?m?\.?/i);
+  if (!m) return null;
+  let h = Number(m[1]);
+  const min = Number(m[2]);
+  if (m[3]) h = (h % 12) + (m[3].toLowerCase() === "p" ? 12 : 0);
+  return h * 60 + min;
+}
 
 const DATA_DIR = "/data";
 const SESSION_START_MINS = 9 * 60 + 15;
 const SESSION_END_MINS = 15 * 60 + 30;
 const EOD_MINS = 15 * 60 + 25;
-const OI_HISTORY_NEAR_WINDOW = 250;
-const DEFAULT_SL_PTS = 80;
-const DEFAULT_TRAIL_PTS = 20;
+const OI_HISTORY_NEAR_WINDOW = INDEX_CONFIG.NIFTY.nearWallRange;
+const DEFAULT_SL_PTS = INDEX_CONFIG.NIFTY.slPts;
+const DEFAULT_SL_MULTIPLIER = 1.0;
+const DEFAULT_TRAIL_PTS = INDEX_CONFIG.NIFTY.trailPts;
+const MORNING_BACKFILL_CUTOFF_MINS = 9 * 60 + 20;
+const KITE_HIST_BASE = "https://api.kite.trade/instruments/historical";
+const SPOT_TOKENS = { NIFTY: 256265, BANKNIFTY: 260105, SENSEX: 265 };
 
 // code: the API name; label: the name used in Telegram-style messages; cfg: key in INDEX_CONFIG.
 const INDICES = [
@@ -44,15 +58,6 @@ const hhmm = (mins) => `${String(Math.floor(mins / 60)).padStart(2, "0")}:${Stri
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 // Accepts "24 Dec 2026, 01:05 pm IST", "01:05 pm", "13:05" and "09:15". Old "00:46 pm" labels read as 12:46.
-export function parseTimeMinutes(label) {
-  const m = String(label || "").match(/(\d{1,2}):(\d{2})(?::\d{2})?\s*([ap])?\.?m?\.?/i);
-  if (!m) return null;
-  let h = Number(m[1]);
-  const min = Number(m[2]);
-  if (m[3]) h = (h % 12) + (m[3].toLowerCase() === "p" ? 12 : 0);
-  return h * 60 + min;
-}
-
 export function resolveIndices(value) {
   const key = String(value || "ALL").trim().toLowerCase().replace(/[\s_-]+/g, "");
   if (!key || key === "all") return INDICES;
@@ -98,9 +103,28 @@ function oiHistoryFiles() {
   return out;
 }
 
-// Every IST day with stored data, newest first.
+// Last N weekday dates (Mon-Fri) up to fromDateIst, newest first.
+export function recentWeekdays(count = 10, fromDateIst = istDateString()) {
+  const out = [];
+  const d = new Date(`${fromDateIst}T12:00:00Z`);
+  while (out.length < count) {
+    const dow = d.getUTCDay();
+    if (dow !== 0 && dow !== 6) out.push(d.toISOString().slice(0, 10));
+    d.setUTCDate(d.getUTCDate() - 1);
+  }
+  return out;
+}
+
+function isWeekdayNotFuture(dateIst) {
+  if (!DATE_RE.test(dateIst)) return false;
+  if (dateIst > istDateString()) return false;
+  const dow = new Date(`${dateIst}T12:00:00Z`).getUTCDay();
+  return dow !== 0 && dow !== 6;
+}
+
+// Every IST day with stored data plus the last 10 weekdays, newest first.
 export function listAvailableDates() {
-  const dates = new Set();
+  const dates = new Set(recentWeekdays(10));
   try {
     for (const d of listSnapshotDates() || []) dates.add(d);
   } catch (err) {
@@ -265,39 +289,32 @@ function effectiveStop(t) {
   return t.bias === "CE" ? Math.max(t.hardStopLoss, t.entrySpot) : Math.min(t.hardStopLoss, t.entrySpot);
 }
 
-// Prefers the levels stored with the snapshot; older snapshots fall back to the live formula on the stored walls.
-// slPts (NIFTY only) replaces the stop with a fixed distance from the entry spot.
-function planFor(d, side, ix, slPts) {
+// Dynamic stop-loss at entry time: always computed from entrySpot and INDEX_CONFIG[index].slPts * slMultiplier,
+// ignoring any old stored hardStopLoss inside intraday_snapshots.
+function planFor(d, side, ix, slMultiplier) {
   const cfg = INDEX_CONFIG[ix.cfg];
   const stored = d.storedSide === side;
   const step = cfg.strikeStep;
   const strikeNum = side === "CE" ? Math.floor(d.spot / step) * step : Math.ceil(d.spot / step) * step;
   const strike = stored && d.suggestedStrike ? d.suggestedStrike : `${fmtStrike(strikeNum)} ${side}`;
 
-  let entryTrigger = stored ? d.entryTrigger : null;
-  let hardStopLoss = stored ? d.hardStopLoss : null;
-  let levelsSource = "stored";
-  if (!hardStopLoss) {
-    const buf = cfg.entryBuffer || 0;
-    levelsSource = "walls";
-    if (side === "CE") {
-      entryTrigger = d.nearR ? d.nearR + buf : null;
-      hardStopLoss = entryTrigger ? entryTrigger - cfg.slOffset : d.nearS;
-    } else {
-      entryTrigger = d.nearS ? d.nearS - buf : null;
-      hardStopLoss = entryTrigger ? entryTrigger + cfg.slOffset : d.nearR;
-    }
-    if (!hardStopLoss) levelsSource = "none";
-  }
-  if (slPts > 0 && ix.key === "nifty") {
-    hardStopLoss = side === "CE" ? d.spot - slPts : d.spot + slPts;
-    levelsSource = "slPts";
+  const buf = cfg.triggerBuffer || 0;
+  const entryTrigger = side === "CE"
+    ? (d.nearR ? d.nearR + buf : null)
+    : (d.nearS ? d.nearS - buf : null);
+
+  let hardStopLoss = null;
+  let levelsSource = "none";
+  if (slMultiplier > 0) {
+    const slDist = round1(cfg.slPts * slMultiplier);
+    hardStopLoss = round1(side === "CE" ? d.spot - slDist : d.spot + slDist);
+    levelsSource = "dynamic";
   }
 
   let optionPrice = null;
   if (d.premium) optionPrice = d.premium(strikeNumber(strike), side);
   else if (stored && d.suggestedStrike === strike) optionPrice = d.suggestedPremium;
-  return { strike, entryTrigger: entryTrigger ?? null, hardStopLoss: hardStopLoss ?? null, levelsSource, optionPrice };
+  return { strike, entryTrigger: entryTrigger ?? null, hardStopLoss, levelsSource, optionPrice };
 }
 
 // Option price for an open trade's strike on this bar (oi-history: any strike; snapshots: only while still suggested).
@@ -307,7 +324,7 @@ function optionPriceFor(trade, d) {
   return null;
 }
 
-export function replayBars(bars, { indices = INDICES, minStrength = 3, slPts = DEFAULT_SL_PTS, trailPts = DEFAULT_TRAIL_PTS } = {}) {
+export function replayBars(bars, { indices = INDICES, minStrength = 3, slMultiplier = DEFAULT_SL_MULTIPLIER, trailPts = DEFAULT_TRAIL_PTS } = {}) {
   const events = [];
   const trades = [];
   const open = {};
@@ -363,12 +380,20 @@ export function replayBars(bars, { indices = INDICES, minStrength = 3, slPts = D
         if (opt) t.lastOptionPrice = opt;
 
         const side = sideFor(d, minStrength);
-        const strength = strengthOf(t.bias, d);
+        const activeCount = strengthOf(t.bias, d);
         const stop = effectiveStop(t);
+
+        // 2-bar hysteresis on weakened strength: ignore stored bias === "NEUTRAL" and track numeric count.
+        if (activeCount >= minStrength) {
+          t.weakBarsCount = 0;
+        } else if (activeCount === 2) {
+          t.weakBarsCount = (t.weakBarsCount || 0) + 1;
+        }
+
         let reason = null;
         if (slBreached(t.bias, stop, spot)) reason = t.trailed ? "TRAIL_STOP_BREACHED" : "HARD_SL_BREACHED";
         else if (side !== "NEUTRAL" && side !== t.bias) reason = "TREND_REVERSAL";
-        else if (strength < minStrength) reason = "TREND_WEAKENED_NEUTRAL";
+        else if (activeCount <= 1 || (activeCount === 2 && t.weakBarsCount >= 2)) reason = "TREND_WEAKENED_NEUTRAL";
         else if (eod) reason = "EOD_SESSION_CLOSE";
 
         if (reason) {
@@ -386,15 +411,17 @@ export function replayBars(bars, { indices = INDICES, minStrength = 3, slPts = D
               type: "CONTINUE_HOLDING",
               index: ix.code,
               bias: t.bias,
-              strength,
+              strength: activeCount,
               spot: round1(spot),
               points: live,
               reason: null,
-              message: formatContinueLine({ index: ix.label, bias: t.bias, strength, livePts: live }),
+              message: formatContinueLine({ index: ix.label, bias: t.bias, strength: activeCount, livePts: live }),
             });
           }
-          // Trail: once profit reaches trailPts the stop moves to the entry spot. Applies from the next bar.
-          if (trailPts > 0 && !t.trailed && live >= trailPts) t.trailed = true;
+          // Trail: once profit reaches the index's scaled trailPts, stop moves to the entry spot. Applies from the next bar.
+          const cfg = INDEX_CONFIG[ix.cfg];
+          const idxTrailPts = trailPts > 0 ? Math.round((trailPts / DEFAULT_TRAIL_PTS) * cfg.trailPts) : 0;
+          if (idxTrailPts > 0 && !t.trailed && live >= idxTrailPts) t.trailed = true;
           continue;
         }
       }
@@ -402,7 +429,7 @@ export function replayBars(bars, { indices = INDICES, minStrength = 3, slPts = D
       if (eod) continue;
       const side = sideFor(d, minStrength);
       if (side === "NEUTRAL") continue;
-      const plan = planFor(d, side, ix, slPts);
+      const plan = planFor(d, side, ix, slMultiplier);
       // Same guard as live: never open a trade that is already beyond its own stop.
       if (slBreached(side, plan.hardStopLoss, spot)) continue;
       const strength = strengthOf(side, d);
@@ -419,6 +446,7 @@ export function replayBars(bars, { indices = INDICES, minStrength = 3, slPts = D
         hardStopLoss: plan.hardStopLoss,
         levelsSource: plan.levelsSource,
         trailed: false,
+        weakBarsCount: 0,
         entryOptionPrice: plan.optionPrice ?? null,
         bestSpot: round1(spot),
         lastSpot: spot,
@@ -517,7 +545,174 @@ function parseNonNegative(value, fallback, name) {
   return { value: n };
 }
 
-export function simulateDay({ date, index = "ALL", minStrength = 3, slPts, trailPts } = {}) {
+/* ---------- Morning backfill via Kite Historical Candles ---------- */
+
+async function fetchKiteCandles5m(headers, token, dateIst, toTimeIst) {
+  const q = new URLSearchParams({
+    from: `${dateIst} 09:15:00`,
+    to: `${dateIst} ${toTimeIst}:00`,
+  });
+  const res = await fetch(`${KITE_HIST_BASE}/${token}/5minute?${q}`, { headers });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(`Kite historical HTTP ${res.status} (token ${token}): ${body?.message || res.statusText}`);
+  return Array.isArray(body?.data?.candles) ? body.data.candles : [];
+}
+
+function indexCandlesByHhmm(candles) {
+  const map = new Map();
+  for (const c of candles) {
+    const m = String(c?.[0] || "").match(/T(\d{2}:\d{2})/);
+    if (!m) continue;
+    map.set(m[1], {
+      open: Number(c[1]) || 0,
+      high: Number(c[2]) || 0,
+      low: Number(c[3]) || 0,
+      close: Number(c[4]) || 0,
+      volume: Number(c[5]) || 0,
+    });
+  }
+  return map;
+}
+
+const MIN_FULL_DAY_BARS = 70;
+
+export async function backfillDayBars(dateIst, toTimeIst = "15:30") {
+  const cutoffMins = parseTimeMinutes(toTimeIst);
+  if (cutoffMins === null || cutoffMins <= SESSION_START_MINS) return { inserted: 0, warning: null };
+
+  let session;
+  try {
+    session = await getKiteSession();
+  } catch (err) {
+    return { inserted: 0, warning: `Backfill skipped for ${dateIst}: ${err.message}` };
+  }
+  const headers = {
+    "X-Kite-Version": "3",
+    Authorization: `token ${session.apiKey}:${session.accessToken}`,
+  };
+
+  // Fetch spot 5m candles for NIFTY (256265), BANKNIFTY (260105), SENSEX (265).
+  const spotMaps = {};
+  let saw403 = false;
+  let lastErr = null;
+  for (const [code, token] of Object.entries(SPOT_TOKENS)) {
+    try {
+      spotMaps[code] = indexCandlesByHhmm(await fetchKiteCandles5m(headers, token, dateIst, toTimeIst));
+    } catch (err) {
+      if (String(err.message).includes("HTTP 403")) saw403 = true;
+      lastErr = err.message;
+      console.warn(`Backfill spot ${code} (${dateIst}) skipped: ${err.message}`);
+      spotMaps[code] = new Map();
+    }
+  }
+
+  // Best-effort current-month futures for VWAP & basis.
+  const futMaps = { NIFTY: new Map(), BANKNIFTY: new Map(), SENSEX: new Map() };
+  try {
+    const nfo = await loadNfoInstruments(session);
+    for (const code of ["NIFTY", "BANKNIFTY"]) {
+      const row = nearestFuture(nfo, code, dateIst);
+      if (row?.instrument_token) {
+        futMaps[code] = indexCandlesByHhmm(await fetchKiteCandles5m(headers, row.instrument_token, dateIst, toTimeIst));
+      }
+    }
+  } catch (err) {
+    console.warn(`Backfill NFO futures (${dateIst}) skipped: ${err.message}`);
+  }
+  try {
+    const bfo = await loadBfoInstruments(session);
+    const row = nearestFuture(bfo, "SENSEX", dateIst);
+    if (row?.instrument_token) {
+      futMaps.SENSEX = indexCandlesByHhmm(await fetchKiteCandles5m(headers, row.instrument_token, dateIst, toTimeIst));
+    }
+  } catch (err) {
+    console.warn(`Backfill BFO futures (${dateIst}) skipped: ${err.message}`);
+  }
+
+  const inclusive = toTimeIst === "15:30";
+  const allTimes = [...new Set(Object.values(spotMaps).flatMap((m) => [...m.keys()]))]
+    .filter((t) => {
+      const mins = parseTimeMinutes(t);
+      return mins !== null && mins >= SESSION_START_MINS && (inclusive ? mins <= cutoffMins : mins < cutoffMins);
+    })
+    .sort();
+  if (!allTimes.length) {
+    const warning = saw403
+      ? `Kite Historical API returned 403 for ${dateIst} (historical data add-on permission required).`
+      : lastErr
+        ? `Historical backfill failed for ${dateIst}: ${lastErr}`
+        : `No historical candles returned for ${dateIst} (likely an NSE market holiday or no data).`;
+    return { inserted: 0, warning };
+  }
+
+  const state = Object.fromEntries(INDICES.map((ix) => [ix.code, { openSpot: null, prevSpot: null, prevBasis: null, cumPv: 0, cumVol: 0 }]));
+  let inserted = 0;
+
+  for (const timeIst of allTimes) {
+    const payload = { dateIst, timestampIst: timeIst, phase: "INTRADAY_5M", vix: null, backfilled: true };
+    for (const ix of INDICES) {
+      const sc = spotMaps[ix.code]?.get(timeIst);
+      if (!sc || !(sc.close > 0)) continue;
+      const st = state[ix.code];
+      if (!st.openSpot) st.openSpot = sc.open || sc.close;
+      const fc = futMaps[ix.code]?.get(timeIst);
+      let vwap = null;
+      if (fc && fc.volume > 0) {
+        st.cumPv += ((fc.high + fc.low + fc.close) / 3) * fc.volume;
+        st.cumVol += fc.volume;
+        vwap = st.cumPv / st.cumVol;
+      }
+      const basis = fc?.close ? round1(fc.close - sc.close) : null;
+      const basisDelta = basis !== null && st.prevBasis !== null ? round1(basis - st.prevBasis) : null;
+      const noise = INDEX_CONFIG[ix.cfg].basisNoisePts;
+
+      let bull = 0;
+      let bear = 0;
+      if (sc.close > sc.open) bull += 1;
+      else if (sc.close < sc.open) bear += 1;
+      if (sc.close > st.openSpot) bull += 1;
+      else if (sc.close < st.openSpot) bear += 1;
+      if (st.prevSpot !== null) {
+        if (sc.close > st.prevSpot) bull += 1;
+        else if (sc.close < st.prevSpot) bear += 1;
+      }
+      if (vwap && fc?.close) {
+        if (fc.close > vwap && (basisDelta === null || basisDelta > -noise)) bull += 1;
+        else if (fc.close < vwap && (basisDelta === null || basisDelta < noise)) bear += 1;
+      } else if (sc.close > sc.open && sc.close > st.openSpot) {
+        bull += 1;
+      } else if (sc.close < sc.open && sc.close < st.openSpot) {
+        bear += 1;
+      }
+
+      const bias = bull >= 3 && bull > bear ? "CE" : bear >= 3 && bear > bull ? "PE" : "NEUTRAL";
+      payload[ix.key] = {
+        spot: round1(sc.close),
+        bias,
+        score: { bull, bear },
+        edges: {
+          pinning: false,
+          basis,
+          basisDelta,
+          aboveVwap: vwap && fc?.close ? fc.close > vwap : null,
+        },
+      };
+      st.prevSpot = sc.close;
+      if (basis !== null) st.prevBasis = basis;
+    }
+
+    if (insertSnapshot(payload)?.ok) inserted += 1;
+  }
+
+  return { inserted, warning: null };
+}
+
+export async function backfillMorningBars(dateIst, beforeTimeIst) {
+  const { inserted } = await backfillDayBars(dateIst, beforeTimeIst);
+  return inserted;
+}
+
+export async function simulateDay({ date, index = "ALL", minStrength = 3, slPts, slMultiplier, trailPts } = {}) {
   const dateIst = date || istDateString();
   if (!DATE_RE.test(dateIst)) return { ok: false, error: "date must be YYYY-MM-DD" };
   const indices = resolveIndices(index);
@@ -526,14 +721,31 @@ export function simulateDay({ date, index = "ALL", minStrength = 3, slPts, trail
   if (!Number.isInteger(min) || min < 1 || min > 4) return { ok: false, error: "minStrength must be an integer 1-4" };
   const sl = parseNonNegative(slPts, DEFAULT_SL_PTS, "slPts");
   if (sl.error) return { ok: false, error: sl.error };
+  const mult = slMultiplier !== undefined && slMultiplier !== null && slMultiplier !== ""
+    ? parseNonNegative(slMultiplier, DEFAULT_SL_MULTIPLIER, "slMultiplier")
+    : { value: round1(sl.value / DEFAULT_SL_PTS) };
+  if (mult.error) return { ok: false, error: mult.error };
   const trail = parseNonNegative(trailPts, DEFAULT_TRAIL_PTS, "trailPts");
   if (trail.error) return { ok: false, error: trail.error };
 
-  const { source, note, bars } = loadDayBars(dateIst);
+  let loaded = loadDayBars(dateIst);
+  let backfilledBars = 0;
+  let warning = null;
+  const needsFullBackfill = loaded.bars.length < MIN_FULL_DAY_BARS && isWeekdayNotFuture(dateIst);
+  const needsMorningBackfill = loaded.bars.length > 0 && parseTimeMinutes(loaded.bars[0].timeIst) > MORNING_BACKFILL_CUTOFF_MINS && isWeekdayNotFuture(dateIst);
+  if (needsFullBackfill || needsMorningBackfill) {
+    const toTime = needsFullBackfill ? "15:30" : loaded.bars[0].timeIst;
+    const bf = await backfillDayBars(dateIst, toTime);
+    backfilledBars = bf.inserted;
+    warning = bf.warning;
+    if (backfilledBars > 0) loaded = loadDayBars(dateIst);
+  }
+
+  const { source, note, bars } = loaded;
   const { events, trades } = replayBars(bars, {
     indices,
     minStrength: min,
-    slPts: sl.value,
+    slMultiplier: mult.value,
     trailPts: trail.value,
   });
   const byIndex = Object.fromEntries(indices.map((ix) => [ix.code, summarizeTrades(trades.filter((t) => t.index === ix.code))]));
@@ -543,9 +755,13 @@ export function simulateDay({ date, index = "ALL", minStrength = 3, slPts, trail
     availableDates: listAvailableDates(),
     source,
     note: note || null,
+    warning,
+    backfilledBars,
     minStrength: min,
     slPts: sl.value,
+    slMultiplier: mult.value,
     trailPts: trail.value,
+    indexConfig: INDEX_CONFIG,
     indices: indices.map((ix) => ix.code),
     barCount: bars.length,
     firstBarIst: bars[0]?.timeIst || null,
@@ -628,11 +844,12 @@ function printReport(r) {
 const isDirectRun = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isDirectRun) {
   const args = parseArgs(process.argv.slice(2));
-  const result = simulateDay({
+  const result = await simulateDay({
     date: args.date,
     index: args.index || "ALL",
     minStrength: args.minStrength ?? 3,
     slPts: args.slPts,
+    slMultiplier: args.slMultiplier,
     trailPts: args.trailPts,
   });
   if (!result.ok) {

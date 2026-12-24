@@ -176,6 +176,7 @@
     <section class="card">
       <div class="filters">
         <label>Date <select id="date"></select></label>
+        <label>Custom Date <input id="customDate" type="date" /></label>
         <label>Index
           <select id="index">
             <option value="ALL">ALL</option>
@@ -192,6 +193,12 @@
         </label>
         <label>Nifty SL Pts <input id="slPts" type="number" min="0" step="5" value="80" /></label>
         <label>Trail Milestone Pts <input id="trailPts" type="number" min="0" step="5" value="20" /></label>
+        <label>Replay Step
+          <select id="stepMode">
+            <option value="bar">Bar-by-Bar</option>
+            <option value="minute">Minute-by-Minute</option>
+          </select>
+        </label>
       </div>
 
       <div class="controls">
@@ -204,7 +211,7 @@
       <div class="progress"><div id="bar"></div></div>
       <div class="spots" id="spots"></div>
       <div class="status-line" id="status">Loading…</div>
-      <div class="hint">Trail: once a trade's profit reaches the trail points, its stop moves to the entry spot. Nifty SL Pts sets a fixed stop from the entry spot for NIFTY. Set either to 0 to turn it off.</div>
+      <div class="hint" id="cfgHint">Trail: once a trade's profit reaches the index's trail points (NIFTY 20 · BANK NIFTY 50 · SENSEX 65), its stop moves to the entry spot. Nifty SL Pts overrides NIFTY's fixed stop (default 80; BANK NIFTY 200, SENSEX 260). Set either to 0 to turn it off.</div>
     </section>
 
     <section class="kpis">
@@ -247,6 +254,11 @@
     const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
     const INDEX_VALUES = ["ALL", "NIFTY", "BANKNIFTY", "SENSEX"];
     const LABEL = { NIFTY: "NIFTY", BANKNIFTY: "BANK NIFTY", SENSEX: "SENSEX" };
+    let INDEX_CONFIG = {
+      NIFTY: { strikeStep: 50, nearWallRange: 250, outerWallRange: 1000, triggerBuffer: 15, slPts: 80, trailPts: 20, targetMinPts: 35, targetMaxPts: 55, basisNoisePts: 4 },
+      BANKNIFTY: { strikeStep: 100, nearWallRange: 600, outerWallRange: 2000, triggerBuffer: 35, slPts: 200, trailPts: 50, targetMinPts: 90, targetMaxPts: 140, basisNoisePts: 10 },
+      SENSEX: { strikeStep: 100, nearWallRange: 800, outerWallRange: 2500, triggerBuffer: 50, slPts: 260, trailPts: 65, targetMinPts: 120, targetMaxPts: 180, basisNoisePts: 15 },
+    };
 
     const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
     const round1 = (v) => Math.round(v * 10) / 10;
@@ -265,7 +277,34 @@
     let seq = 0;       // guards against out-of-order responses
 
     const bars = () => data?.bars || [];
-    const cutoffTime = () => (cursor >= 0 && bars()[cursor] ? bars()[cursor].timeIst : null);
+    const toMins = (t) => { const [h, m] = String(t).split(":").map(Number); return h * 60 + m; };
+    const fromMins = (m) => `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
+
+    function timeline() {
+      const bs = bars();
+      if (!bs.length) return [];
+      if ($("stepMode").value !== "minute") return bs.map((b) => b.timeIst);
+      const start = toMins(bs[0].timeIst);
+      const end = toMins(bs[bs.length - 1].timeIst);
+      const out = [];
+      for (let m = start; m <= end; m++) out.push(fromMins(m));
+      return out;
+    }
+
+    function barAt(cut) {
+      if (!cut) return null;
+      let latest = null;
+      for (const b of bars()) {
+        if (b.timeIst <= cut) latest = b;
+        else break;
+      }
+      return latest;
+    }
+
+    const cutoffTime = () => {
+      const tl = timeline();
+      return cursor >= 0 && tl[cursor] ? tl[cursor] : null;
+    };
 
     function currentParams() {
       const p = new URLSearchParams({
@@ -282,6 +321,7 @@
       const parts = [`${d.date}`, `source: ${d.source}`, `${d.barCount} bars${d.barCount ? ` (${d.firstBarIst}–${d.lastBarIst})` : ""}`,
         `${d.events.length} alerts`, `${d.trades.length} trades`];
       if (!d.barCount) parts.push("no stored bars for this date, pick another");
+      if (d.warning) parts.push(`⚠ ${d.warning}`);
       if (d.note) parts.push(d.note);
       return parts.join(" · ");
     }
@@ -296,6 +336,7 @@
         sel.dataset.sig = sig;
       }
       sel.value = d.date;
+      $("customDate").value = d.date;
     }
 
     async function load() {
@@ -311,8 +352,13 @@
         if (mine !== seq) return;
         if (!res.ok || !json.ok) throw new Error(json.error || `HTTP ${res.status}`);
         data = json;
+        if (json.indexConfig) INDEX_CONFIG = json.indexConfig;
         fillDates(json);
         $("status").textContent = statusText(json);
+        const cfgSummary = Object.entries(INDEX_CONFIG)
+          .map(([k, c]) => `${LABEL[k] || k} SL ${c.slPts} / Trail ${c.trailPts} / Tgt ${c.targetMinPts}–${c.targetMaxPts}`)
+          .join(" · ");
+        $("cfgHint").textContent = `INDEX_CONFIG: ${cfgSummary}. Set SL or Trail to 0 to disable.`;
       } catch (err) {
         if (mine !== seq) return;
         data = null;
@@ -355,13 +401,13 @@
     }
 
     function setCursor(i) {
-      cursor = Math.max(-1, Math.min(i, bars().length - 1));
+      cursor = Math.max(-1, Math.min(i, timeline().length - 1));
       render();
     }
 
     function runFull() {
       stopPlay();
-      setCursor(bars().length - 1);
+      setCursor(timeline().length - 1);
     }
 
     function step() {
@@ -371,11 +417,12 @@
 
     function togglePlay() {
       if (timer) { stopPlay(); return; }
-      if (!bars().length) return;
-      if (cursor >= bars().length - 1) cursor = -1;
+      const tl = timeline();
+      if (!tl.length) return;
+      if (cursor >= tl.length - 1) cursor = -1;
       $("play").textContent = "⏸ Pause";
       timer = setInterval(() => {
-        if (cursor >= bars().length - 1) { stopPlay(); return; }
+        if (cursor >= timeline().length - 1) { stopPlay(); return; }
         setCursor(cursor + 1);
       }, TICK_MS);
       setCursor(cursor + 1);
@@ -459,11 +506,11 @@
     }
 
     function render() {
-      const bs = bars();
+      const tl = timeline();
       const cut = cutoffTime();
       $("clock").textContent = cut ? `${cut} IST` : "— IST";
-      $("bar").style.width = bs.length ? `${((cursor + 1) / bs.length) * 100}%` : "0%";
-      renderSpots(bs[cursor] || null);
+      $("bar").style.width = tl.length ? `${((cursor + 1) / tl.length) * 100}%` : "0%";
+      renderSpots(barAt(cut));
 
       const events = data && cut ? data.events.filter((e) => e.timeIst <= cut) : [];
       const views = data && cut
@@ -473,9 +520,10 @@
       renderTrades(views);
       renderKpis(views);
 
-      $("runFull").disabled = !bs.length;
-      $("play").disabled = !bs.length;
-      $("step").disabled = !bs.length || cursor >= bs.length - 1;
+      $("step").textContent = $("stepMode").value === "minute" ? "⏭ Step +1 Min" : "⏭ Step +1 Bar";
+      $("runFull").disabled = !tl.length;
+      $("play").disabled = !tl.length;
+      $("step").disabled = !tl.length || cursor >= tl.length - 1;
     }
 
     function applyTheme(light) {
@@ -510,11 +558,38 @@
       applyTheme(light);
       localStorage.setItem(THEME_KEY, light ? "light" : "dark");
     });
-    $("date").addEventListener("change", load);
+    $("date").addEventListener("change", () => {
+      $("customDate").value = $("date").value;
+      load();
+    });
+    $("customDate").addEventListener("change", () => {
+      const v = $("customDate").value;
+      if (!DATE_RE.test(v)) return;
+      if (![...$("date").options].some((o) => o.value === v)) {
+        const opt = document.createElement("option");
+        opt.value = v;
+        opt.textContent = v;
+        $("date").prepend(opt);
+      }
+      $("date").value = v;
+      load();
+    });
     $("index").addEventListener("change", load);
     $("strength").addEventListener("change", load);
     $("slPts").addEventListener("change", load);
     $("trailPts").addEventListener("change", load);
+    $("stepMode").addEventListener("change", () => {
+      const cut = cutoffTime();
+      stopPlay();
+      if (!cut) { cursor = -1; render(); return; }
+      const tl = timeline();
+      let idx = -1;
+      for (let i = 0; i < tl.length; i++) {
+        if (tl[i] <= cut) idx = i;
+        else break;
+      }
+      setCursor(idx);
+    });
     $("runFull").addEventListener("click", runFull);
     $("play").addEventListener("click", togglePlay);
     $("step").addEventListener("click", step);

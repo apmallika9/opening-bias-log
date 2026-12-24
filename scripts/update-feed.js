@@ -14,6 +14,7 @@ import {
 import { fetchRssHeadlines } from "./rss.js";
 import { quoteDate } from "./preopen-movers.js";
 import { ROOT, commitFeedToGithub, getRepoFile, putRepoFile, readFeed, writeFeed } from "./feed-store.js";
+import { INDEX_CONFIG } from "./index-config.js";
 import { evaluateIntradaySignals, getOpenSignals } from "./signal-tracker.js";
 import { insertSnapshot, readSnapshots } from "./db.js";
 import {
@@ -31,7 +32,7 @@ import {
   signedPts,
 } from "./format.js";
 
-export { istTimeLabel };
+export { INDEX_CONFIG, istTimeLabel };
 
 dotenv.config();
 
@@ -58,24 +59,6 @@ const RSS_FEEDS = [
 
 const VIX_QUOTE = "NSE:INDIA VIX";
 
-// strikeWindow: chain scan around spot; nearWindow: near-wall band; unwindSteps: strikes each side of ATM
-// checked for OI unwinding. SENSEX sets entryBuffer/targetPts so entry, target and SL are fixed offsets
-// from the near wall; the NSE indices keep wall-based targets.
-export const INDEX_CONFIG = {
-  NIFTY: {
-    title: "NIFTY", spotKey: "NSE:NIFTY 50", exchange: "NFO", strikeStep: 50,
-    strikeWindow: 1000, nearWindow: 250, unwindSteps: 3, slOffset: 80,
-  },
-  BANKNIFTY: {
-    title: "BANK NIFTY", spotKey: "NSE:NIFTY BANK", exchange: "NFO", strikeStep: 100,
-    strikeWindow: 1000, nearWindow: 250, unwindSteps: 3, slOffset: 200,
-  },
-  SENSEX: {
-    title: "SENSEX", spotKey: "BSE:SENSEX", exchange: "BFO", strikeStep: 100,
-    strikeWindow: 2500, nearWindow: 700, unwindSteps: 7, slOffset: 250, entryBuffer: 30, targetPts: [150, 250],
-  },
-};
-
 const HEAVYWEIGHTS = [
   { key: "NSE:HDFCBANK", short: "HDFC" },
   { key: "NSE:ICICIBANK", short: "ICICI" },
@@ -84,6 +67,16 @@ const HEAVYWEIGHTS = [
   { key: "NSE:TCS", short: "TCS" },
   { key: "NSE:BHARTIARTL", short: "AIRTEL" },
 ];
+
+const BANK_HEAVYWEIGHTS = [
+  { key: "NSE:HDFCBANK", short: "HDFC" },
+  { key: "NSE:ICICIBANK", short: "ICICI" },
+  { key: "NSE:SBIN", short: "SBI" },
+  { key: "NSE:KOTAKBANK", short: "KOTAK" },
+  { key: "NSE:AXISBANK", short: "AXIS" },
+];
+
+const ALL_HEAVYWEIGHT_KEYS = [...new Set([...HEAVYWEIGHTS, ...BANK_HEAVYWEIGHTS].map((h) => h.key))];
 
 async function fetchNews() {
   return fetchRssHeadlines(RSS_FEEDS, { cutoffMs: Date.now() - 18 * 60 * 60 * 1000, limit: 8 });
@@ -280,7 +273,7 @@ function detectUnwinding(strikes, chain, spot, priorMap, steps) {
 
 /* ---------- Edge 1 + 4: futures basis, VWAP, depth, volume velocity ---------- */
 
-function futuresSignal(futRow, futQuote, spot, priorFutures) {
+function futuresSignal(futRow, futQuote, spot, priorFutures, basisNoisePts = 0) {
   const price = Number(futQuote?.last_price);
   if (!futRow || !(price > 0)) return null;
 
@@ -295,7 +288,7 @@ function futuresSignal(futRow, futQuote, spot, priorFutures) {
   const basisDelta = prior && Number.isFinite(prior.basis) ? round2(basis - prior.basis) : null;
   let basisTrend = "baseline";
   if (basisDelta !== null) {
-    basisTrend = basisDelta > 0 ? "expanding" : basisDelta < 0 ? "compressing" : "flat";
+    basisTrend = basisDelta > basisNoisePts ? "expanding" : basisDelta < -basisNoisePts ? "compressing" : "flat";
   }
 
   const history = Array.isArray(prior?.volumeHistory) ? prior.volumeHistory.slice(-VOLUME_HISTORY_LEN) : [];
@@ -326,8 +319,8 @@ function futuresSignal(futRow, futQuote, spot, priorFutures) {
 
 /* ---------- Edge 2: heavyweight breadth ---------- */
 
-function heavyweightBreadth(quotes) {
-  const stocks = HEAVYWEIGHTS.map(({ key, short }) => {
+function heavyweightBreadth(quotes, basket = HEAVYWEIGHTS) {
+  const stocks = basket.map(({ key, short }) => {
     const last = Number(quotes[key]?.last_price);
     const close = Number(quotes[key]?.ohlc?.close);
     const changePct = last > 0 && close > 0 ? round2(((last - close) / close) * 100) : null;
@@ -435,11 +428,12 @@ function edgeSummary({ futures, heavyweights, straddle }) {
 }
 
 function computeBias({ name, spot, maxPain, pcr, pcrDelta, unwinding, callWall, putWall, nearCallWall, nearPutWall, futures, heavyweights, straddle, chain }) {
-  const { strikeStep, slOffset, entryBuffer = 0, targetPts } = INDEX_CONFIG[name];
+  const { strikeStep, slPts, triggerBuffer = 0, targetMinPts, targetMaxPts, basisNoisePts = 0 } = INDEX_CONFIG[name];
   const callUnwinding = unwinding?.signal === "UNWINDING" && unwinding.type === "CE";
   const putUnwinding = unwinding?.signal === "UNWINDING" && unwinding.type === "PE";
   const delta = Number(pcrDelta) || 0;
   const hwGreen = heavyweights?.total ? heavyweights.green : null;
+  const hwBullMin = name === "BANKNIFTY" ? 3 : 4;
 
   const groups = {
     oiFlow: {
@@ -448,11 +442,11 @@ function computeBias({ name, spot, maxPain, pcr, pcrDelta, unwinding, callWall, 
     },
     maxPain: { bull: spot > maxPain, bear: spot < maxPain },
     futures: {
-      bull: futures?.basisDelta > 0 && futures?.aboveVwap === true,
-      bear: futures?.basisDelta < 0 && futures?.aboveVwap === false,
+      bull: futures?.basisDelta > basisNoisePts && futures?.aboveVwap === true,
+      bear: futures?.basisDelta < -basisNoisePts && futures?.aboveVwap === false,
     },
     breadth: {
-      bull: hwGreen !== null && hwGreen >= 4 && futures?.buyQty > futures?.sellQty,
+      bull: hwGreen !== null && hwGreen >= hwBullMin && futures?.buyQty > futures?.sellQty,
       bear: hwGreen !== null && hwGreen <= 2 && futures?.sellQty > futures?.buyQty,
     },
   };
@@ -466,8 +460,8 @@ function computeBias({ name, spot, maxPain, pcr, pcrDelta, unwinding, callWall, 
 
   const nearR = nearCallWall?.strike;
   const nearS = nearPutWall?.strike;
-  const ceEntry = nearR ? nearR + entryBuffer : nearR;
-  const peEntry = nearS ? nearS - entryBuffer : nearS;
+  const ceEntry = nearR ? nearR + triggerBuffer : nearR;
+  const peEntry = nearS ? nearS - triggerBuffer : nearS;
   const trigger = `CE above ${fmtStrike(ceEntry)} | PE below ${fmtStrike(peEntry)}`;
   const base = {
     side,
@@ -480,10 +474,10 @@ function computeBias({ name, spot, maxPain, pcr, pcrDelta, unwinding, callWall, 
 
   if (side === "CE") {
     const strike = Math.floor(spot / strikeStep) * strikeStep;
-    const [t1, t2] = targetPts
-      ? [ceEntry + targetPts[0], ceEntry + targetPts[1]]
+    const [t1, t2] = ceEntry
+      ? [ceEntry + targetMinPts, ceEntry + targetMaxPts]
       : [nearR + strikeStep, Math.max(callWall?.strike || 0, nearR + 2 * strikeStep)];
-    const slLevel = ceEntry ? ceEntry - slOffset : nearS;
+    const slLevel = ceEntry ? ceEntry - slPts : nearS;
     return {
       ...base,
       label: "CE",
@@ -496,10 +490,10 @@ function computeBias({ name, spot, maxPain, pcr, pcrDelta, unwinding, callWall, 
   }
   if (side === "PE") {
     const strike = Math.ceil(spot / strikeStep) * strikeStep;
-    const [t1, t2] = targetPts
-      ? [peEntry - targetPts[0], peEntry - targetPts[1]]
+    const [t1, t2] = peEntry
+      ? [peEntry - targetMinPts, peEntry - targetMaxPts]
       : [nearS - strikeStep, Math.min(putWall?.strike || Infinity, nearS - 2 * strikeStep)];
-    const slLevel = peEntry ? peEntry + slOffset : nearR;
+    const slLevel = peEntry ? peEntry + slPts : nearR;
     return {
       ...base,
       label: "PE",
@@ -531,11 +525,11 @@ function computeBias({ name, spot, maxPain, pcr, pcrDelta, unwinding, callWall, 
 /* ---------- Per-index snapshot ---------- */
 
 function buildIndexAlert({ name, instruments, quotes, spot, futRow, prior, heavyweights, today }) {
-  const { exchange, strikeWindow, nearWindow, unwindSteps } = INDEX_CONFIG[name];
+  const { exchange, outerWallRange, nearWallRange, unwindSteps, basisNoisePts } = INDEX_CONFIG[name];
   const expiry = nearestExpiry(instruments, name, today);
   if (!expiry) throw new Error(`No active ${name} expiry found`);
   const contracts = contractsForExpiry(instruments, name, expiry)
-    .filter((row) => Math.abs(Number(row.strike) - spot) <= strikeWindow);
+    .filter((row) => Math.abs(Number(row.strike) - spot) <= outerWallRange);
 
   const chain = new Map();
   for (const row of contracts) {
@@ -555,7 +549,7 @@ function buildIndexAlert({ name, instruments, quotes, spot, futRow, prior, heavy
   }
 
   const strikes = [...chain.keys()].sort((a, b) => a - b);
-  if (!strikes.length) throw new Error(`No ${name} strikes within ±${strikeWindow} of spot`);
+  if (!strikes.length) throw new Error(`No ${name} strikes within ±${outerWallRange} of spot`);
 
   let callOi = 0;
   let putOi = 0;
@@ -576,10 +570,10 @@ function buildIndexAlert({ name, instruments, quotes, spot, futRow, prior, heavy
   const maxPain = computeMaxPain(strikes, chain);
   const callWall = wallFrom(strikes, chain, "CE", priorMap);
   const putWall = wallFrom(strikes, chain, "PE", priorMap);
-  const nearCallWall = nearWallFrom(strikes, chain, spot, "CE", priorMap, callWall, nearWindow);
-  const nearPutWall = nearWallFrom(strikes, chain, spot, "PE", priorMap, putWall, nearWindow);
+  const nearCallWall = nearWallFrom(strikes, chain, spot, "CE", priorMap, callWall, nearWallRange);
+  const nearPutWall = nearWallFrom(strikes, chain, spot, "PE", priorMap, putWall, nearWallRange);
   const unwinding = detectUnwinding(strikes, chain, spot, priorMap, unwindSteps);
-  const futures = futuresSignal(futRow, quotes[`${exchange}:${futRow?.tradingsymbol}`], spot, sameDay ? prior?.futures : null);
+  const futures = futuresSignal(futRow, quotes[`${exchange}:${futRow?.tradingsymbol}`], spot, sameDay ? prior?.futures : null, basisNoisePts);
   const straddle = straddleSignal(strikes, chain, spot, expiry, sameDay ? prior?.straddle : null);
 
   return {
@@ -634,7 +628,7 @@ async function buildFnoAlert(existingFeed) {
   const underlyingKeys = [
     ...names.map((name) => INDEX_CONFIG[name].spotKey),
     VIX_QUOTE,
-    ...HEAVYWEIGHTS.map((h) => h.key),
+    ...ALL_HEAVYWEIGHT_KEYS,
     ...names.filter((name) => futRows[name]).map((name) => quoteKey(name, futRows[name])),
   ];
   const underlying = await fetchQuotes(session, underlyingKeys);
@@ -653,14 +647,15 @@ async function buildFnoAlert(existingFeed) {
       sensexError = !spots[name] ? "Live SENSEX spot quote unavailable" : "No active SENSEX expiry in BFO";
       continue;
     }
-    const { strikeWindow } = INDEX_CONFIG[name];
+    const { outerWallRange } = INDEX_CONFIG[name];
     for (const row of contractsForExpiry(instruments, name, expiry)) {
-      if (Math.abs(Number(row.strike) - spots[name]) <= strikeWindow) optionKeys.push(quoteKey(name, row));
+      if (Math.abs(Number(row.strike) - spots[name]) <= outerWallRange) optionKeys.push(quoteKey(name, row));
     }
   }
   const quotes = { ...underlying, ...(await fetchQuotes(session, optionKeys)) };
 
-  const heavyweights = heavyweightBreadth(quotes);
+  const heavyweights = heavyweightBreadth(quotes, HEAVYWEIGHTS);
+  const bankHeavyweights = heavyweightBreadth(quotes, BANK_HEAVYWEIGHTS);
   const prior = existingFeed?.fnoAlert || {};
   const build = (name, priorIndex) => buildIndexAlert({
     name,
@@ -669,7 +664,7 @@ async function buildFnoAlert(existingFeed) {
     spot: spots[name],
     futRow: futRows[name],
     prior: priorIndex,
-    heavyweights,
+    heavyweights: name === "BANKNIFTY" ? bankHeavyweights : heavyweights,
     today,
   });
   const nifty = build("NIFTY", prior.niftyInternal || prior.nifty);

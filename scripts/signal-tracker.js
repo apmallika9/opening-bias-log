@@ -11,6 +11,7 @@ import {
   signalSummaryRow,
   updateSignal,
 } from "./db.js";
+import { INDEX_CONFIG } from "./index-config.js";
 
 const INDEX_LABELS = {
   nifty: "NIFTY",
@@ -26,9 +27,9 @@ export const SCALP_THRESHOLDS = {
 
 // Profit milestones (index points from the alert or trigger spot) that trigger a CONTINUE HOLDING line.
 export const MILESTONE_THRESHOLDS = {
-  NIFTY: { breakevenPts: 20, targetPts: 35 },
-  "BANK NIFTY": { breakevenPts: 50, targetPts: 90 },
-  SENSEX: { breakevenPts: 65, targetPts: 120 },
+  NIFTY: { breakevenPts: INDEX_CONFIG.NIFTY.trailPts, targetPts: INDEX_CONFIG.NIFTY.targetMinPts },
+  "BANK NIFTY": { breakevenPts: INDEX_CONFIG.BANKNIFTY.trailPts, targetPts: INDEX_CONFIG.BANKNIFTY.targetMinPts },
+  SENSEX: { breakevenPts: INDEX_CONFIG.SENSEX.trailPts, targetPts: INDEX_CONFIG.SENSEX.targetMinPts },
 };
 
 // While a signal stays OPEN and aligned, a CONTINUE HOLDING line is repeated at most this often.
