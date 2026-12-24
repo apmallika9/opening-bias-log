@@ -5,11 +5,30 @@ import { readFeed } from "./feed-store.js";
 import { getExecutorStatus, onLevelCross, startExecutor, subscribeExecutor } from "./order-executor.js";
 import { getGiftNifty, startGiftNifty } from "./gift-nifty.js";
 import { PAGE_URL, compactOi, esc, fmtNum, round2, sendTelegramMessages, signed, signedPct } from "./format.js";
+import {
+  formatClosedSignalLine,
+  getOpenSignals,
+  hasOpenSignals,
+  onSignalClosed,
+  updateOpenSignalTick,
+} from "./signal-tracker.js";
+import { isFeedRunning, istTimeLabel, lastFeedRunAt, markGateSignalClosed, runUpdateFeed } from "./update-feed.js";
 
 const NIFTY_KEY = "NSE:NIFTY 50";
 const NIFTY_TOKEN = 256265;
 const SENSEX_KEY = "BSE:SENSEX";
 const SENSEX_TOKEN = 265;
+const BANKNIFTY_TOKEN = 260105;
+const SIGNAL_TOKENS = { [NIFTY_TOKEN]: "nifty", [BANKNIFTY_TOKEN]: "banknifty", [SENSEX_TOKEN]: "sensex" };
+const SIGNAL_LABELS = { nifty: "NIFTY", banknifty: "BANK NIFTY", sensex: "SENSEX" };
+const IN_TRADE_INTERVAL_MS = 60 * 1000;
+const IN_TRADE_START_MINS = 9 * 60 + 15;
+const IN_TRADE_END_MINS = 15 * 60 + 30;
+// Skip a 1-minute run when the cron (or another run) finished this recently.
+const IN_TRADE_MIN_GAP_MS = 45 * 1000;
+const TICK_EVAL_MS = 1000;
+const OPEN_SIGNAL_CACHE_MS = 5 * 1000;
+const FEED_BIAS_CACHE_MS = 30 * 1000;
 const NEAR_WALL_WINDOW_PTS = { nifty: 250, sensex: 700 };
 const SESSION_START_MINS = 8 * 60 + 59;
 const SESSION_END_MINS = 15 * 60 + 50;
@@ -28,6 +47,7 @@ const state = {
   liveTicks: { nifty: null, sensex: null },
   customLevels: { nifty: { above: null, below: null } },
   lastAlerts: [],
+  inTrade: { active: false, lastRunAt: null, lastResult: null },
 };
 
 let ticker = null;
@@ -61,6 +81,104 @@ function inSession(date = new Date()) {
   const { weekday, minutes } = istClock(date);
   if (weekday === "Sat" || weekday === "Sun") return false;
   return minutes >= SESSION_START_MINS && minutes <= SESSION_END_MINS;
+}
+
+function inTradeWindow(date = new Date()) {
+  const { weekday, minutes } = istClock(date);
+  if (weekday === "Sat" || weekday === "Sun") return false;
+  return minutes >= IN_TRADE_START_MINS && minutes <= IN_TRADE_END_MINS;
+}
+
+/* ---------- In-trade fast loop: 1-minute feed runs + per-tick SL / milestone checks ---------- */
+
+let inTradeRunning = false;
+let openSignalCache = { at: 0, list: [] };
+let feedBiasCache = { at: 0, sides: {} };
+const lastTickEvalMs = {};
+
+function openSignalsCached() {
+  if (Date.now() - openSignalCache.at > OPEN_SIGNAL_CACHE_MS) {
+    let list = [];
+    try { list = getOpenSignals(); } catch (err) { console.warn(`Open signal lookup failed: ${err.message}`); }
+    openSignalCache = { at: Date.now(), list };
+  }
+  return openSignalCache.list;
+}
+
+function feedBiasSides() {
+  if (Date.now() - feedBiasCache.at > FEED_BIAS_CACHE_MS) {
+    const alert = readFeed()?.fnoAlert || {};
+    const sides = {};
+    for (const key of Object.keys(SIGNAL_LABELS)) sides[key] = alert[key]?.bias?.side || null;
+    feedBiasCache = { at: Date.now(), sides };
+  }
+  return feedBiasCache.sides;
+}
+
+async function inTradeLoop() {
+  if (!inTradeWindow() || inTradeRunning) return;
+  let open = false;
+  try { open = hasOpenSignals(); } catch (err) { console.warn(`hasOpenSignals failed: ${err.message}`); }
+  state.inTrade.active = open;
+  if (!open) return;
+  if (isFeedRunning() || Date.now() - lastFeedRunAt() < IN_TRADE_MIN_GAP_MS) return;
+  inTradeRunning = true;
+  try {
+    const { result } = await runUpdateFeed({ reason: "IN_TRADE_1M" });
+    state.inTrade.lastRunAt = new Date().toISOString();
+    state.inTrade.lastResult = result?.skipped ? result.reason : (result?.fnoError ? `FNO_ERROR: ${result.fnoError}` : "OK");
+    openSignalCache.at = 0;
+    feedBiasCache.at = 0;
+  } catch (err) {
+    state.inTrade.lastResult = `ERROR: ${err.message}`;
+    console.warn(`IN_TRADE_1M feed run failed: ${err.message}`);
+  } finally {
+    inTradeRunning = false;
+  }
+}
+
+function exitOnTickStopLoss(key, sig, price, sl) {
+  const closed = onSignalClosed({ index: key, timeIst: istTimeLabel(), exitReason: "HARD_SL_BREACHED_TICK", exitSpot: price });
+  openSignalCache.at = 0;
+  if (!closed) return;
+  markGateSignalClosed(key, sig.bias);
+  sendTelegramMessages([[
+    `<b>🛑 HARD STOP-LOSS BREACHED (LIVE TICK): EXIT ${esc(sig.strike)} (Spot ${fmtNum(price)} crossed ${fmtNum(sl)})</b> (${SIGNAL_LABELS[key]})`,
+    esc(formatClosedSignalLine(closed)),
+  ].join("\n")]).catch((err) => console.warn(`Tick SL Telegram failed: ${err.message}`));
+}
+
+function evaluateSignalTicks(ticks) {
+  if (!inTradeWindow()) return;
+  const open = openSignalsCached();
+  if (!open.length) return;
+  for (const t of ticks) {
+    const key = SIGNAL_TOKENS[t.instrument_token];
+    const price = Number(t.last_price);
+    if (!key || !(price > 0)) continue;
+    const sig = open.find((s) => s.index === SIGNAL_LABELS[key]);
+    if (!sig) continue;
+    const now = Date.now();
+    if (now - (lastTickEvalMs[key] || 0) < TICK_EVAL_MS) continue;
+    lastTickEvalMs[key] = now;
+
+    const sl = Number(sig.hardStopLoss);
+    if (sl > 0 && ((sig.bias === "CE" && price < sl) || (sig.bias === "PE" && price > sl))) {
+      exitOnTickStopLoss(key, sig, price, sl);
+      continue;
+    }
+    const milestone = updateOpenSignalTick({
+      indexName: key,
+      timeIst: istTimeLabel(),
+      spot: price,
+      edgeAligned: feedBiasSides()[key] === sig.bias,
+    });
+    if (milestone?.message) {
+      openSignalCache.at = 0;
+      sendTelegramMessages([esc(milestone.message)])
+        .catch((err) => console.warn(`Tick milestone Telegram failed: ${err.message}`));
+    }
+  }
 }
 
 function nearWallFromOiMap(oiMap, spot, side, windowPts) {
@@ -403,6 +521,7 @@ function onTicks(ticks) {
   for (const fn of tickListeners) {
     try { fn(ticks); } catch (err) { console.warn(`Tick listener failed: ${err.message}`); }
   }
+  try { evaluateSignalTicks(ticks); } catch (err) { console.warn(`Signal tick check failed: ${err.message}`); }
   let updated = false;
   const nowIst = istClock().hms;
 
@@ -448,7 +567,7 @@ async function startTicker() {
     }
     broadcast();
 
-    const tokens = [NIFTY_TOKEN, SENSEX_TOKEN];
+    const tokens = [NIFTY_TOKEN, SENSEX_TOKEN, BANKNIFTY_TOKEN];
     ticker = new KiteTicker({ api_key: session.apiKey, access_token: session.accessToken });
     ticker.autoReconnect(true, 50, 5);
     ticker.on("connect", () => {
@@ -529,5 +648,6 @@ export function startWsWatcher() {
   seedLastTickFromFeed();
   reconcile();
   setInterval(reconcile, SCHEDULER_INTERVAL_MS);
+  setInterval(inTradeLoop, IN_TRADE_INTERVAL_MS);
   startGiftNifty(broadcast);
 }

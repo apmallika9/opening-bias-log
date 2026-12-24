@@ -1033,6 +1033,19 @@ function writeGate(gate) {
   }
 }
 
+// A live-tick exit closes the signal outside the 5-minute gate; clear it here so the next run
+// doesn't repeat the exit banner. lastBias keeps the old side so the same bias doesn't re-enter at once.
+export function markGateSignalClosed(key, bias) {
+  const apply = () => {
+    const gate = readGate(istDateString());
+    gate[key] = { lastBias: bias || "NEUTRAL", activeSignal: null, lastSentAtMs: Date.now() };
+    writeGate(gate);
+  };
+  // An in-flight run writes the gate when it finishes, so apply after it to avoid being overwritten.
+  if (feedRunning) feedRunChain.catch(() => {}).then(apply);
+  else apply();
+}
+
 function parseHardStopLoss(stopLossText) {
   const matches = String(stopLossText || "").match(/[\d,]+(?:\.\d+)?/g);
   if (!matches?.length) return null;
@@ -1295,11 +1308,47 @@ function stripInternal(alert) {
   };
 }
 
-export async function runUpdateFeed(options = {}) {
+// One run at a time: the 5-minute cron waits for an in-flight run, while an IN_TRADE_1M run is skipped
+// if anything is already running, so SQLite writes and Kite API calls never overlap.
+let feedRunChain = Promise.resolve();
+let feedRunning = false;
+let lastFeedRunAtMs = 0;
+
+export function isFeedRunning() {
+  return feedRunning;
+}
+
+export function lastFeedRunAt() {
+  return lastFeedRunAtMs;
+}
+
+export function runUpdateFeed(options = {}) {
+  if (options.reason === "IN_TRADE_1M" && feedRunning) {
+    return Promise.resolve({ feed: null, result: { skipped: true, reason: "FEED_RUN_IN_PROGRESS" } });
+  }
+  const run = feedRunChain
+    .catch(() => {})
+    .then(async () => {
+      feedRunning = true;
+      try {
+        return await runUpdateFeedOnce(options);
+      } finally {
+        feedRunning = false;
+        lastFeedRunAtMs = Date.now();
+      }
+    });
+  feedRunChain = run;
+  return run;
+}
+
+async function runUpdateFeedOnce(options = {}) {
   const dryRun = Boolean(options.dryRun);
   const force = Boolean(options.force);
+  // 1-minute in-trade runs only re-evaluate the option chain and signals; news, pre-open tracking and the
+  // GitHub snapshot archive stay on the 5-minute cron.
+  const inTrade = options.reason === "IN_TRADE_1M";
   const existing = readFeed();
-  const news = await fetchNews();
+  const news = inTrade ? (existing.news || []) : await fetchNews();
   const events = loadEvents();
 
   let fnoAlert = existing.fnoAlert || null;
@@ -1318,7 +1367,7 @@ export async function runUpdateFeed(options = {}) {
     ? existing.fnoAlert.preOpenMovers
     : null;
   const runPhase = resolvePhase();
-  if (keepPreOpen && (runPhase === "INTRADAY_5M" || runPhase === "POST_MARKET")) {
+  if (keepPreOpen && !inTrade && (runPhase === "INTRADAY_5M" || runPhase === "POST_MARKET")) {
     try {
       keepPreOpen = await trackPreOpenMovers(keepPreOpen, { grade: runPhase === "POST_MARKET" });
     } catch (err) {
@@ -1346,6 +1395,7 @@ export async function runUpdateFeed(options = {}) {
 
   const result = {
     dryRun,
+    reason: options.reason || null,
     updatedAt: output.updatedAt,
     newsCount: output.news.length,
     eventsCount: output.events.length,
@@ -1461,7 +1511,7 @@ export async function runUpdateFeed(options = {}) {
     }
   }
 
-  if (!dryRun) {
+  if (!dryRun && !inTrade) {
     const alert = freshFno ? output.fnoAlert : null;
     try {
       result.history = await appendIntradayHistory({
@@ -1485,7 +1535,7 @@ export async function runUpdateFeed(options = {}) {
     }
   }
 
-  if (!dryRun && process.env.GITHUB_ACTIONS !== "true") {
+  if (!dryRun && !inTrade && process.env.GITHUB_ACTIONS !== "true") {
     try {
       result.github = await commitFeedToGithub(feedJson);
     } catch (err) {

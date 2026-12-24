@@ -1,5 +1,7 @@
 import {
+  countOpenSignals,
   findOpenSignal,
+  listOpenSignals,
   insertSignal,
   iterateSignalRows,
   latestSignals,
@@ -64,6 +66,14 @@ export function normalizeIndexFilter(value) {
   if (!value) return null;
   const key = String(value).trim().toLowerCase().replace(/[\s_-]+/g, "");
   return INDEX_LABELS[key] || null;
+}
+
+export function hasOpenSignals() {
+  return countOpenSignals() > 0;
+}
+
+export function getOpenSignals() {
+  return listOpenSignals();
 }
 
 export function onSignalTriggered({

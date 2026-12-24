@@ -299,6 +299,16 @@ export function findOpenSignal(indexLabel) {
   ).get(indexLabel));
 }
 
+export function countOpenSignals() {
+  if (!getDb()) return 0;
+  return db.prepare("SELECT COUNT(*) AS cnt FROM bias_signals WHERE status = 'OPEN'").get().cnt;
+}
+
+export function listOpenSignals() {
+  if (!getDb()) return [];
+  return db.prepare("SELECT * FROM bias_signals WHERE status = 'OPEN' ORDER BY rowid DESC").all().map(rowToSignal);
+}
+
 export function openSignalIndices() {
   if (!getDb()) return [];
   return db.prepare("SELECT DISTINCT index_name FROM bias_signals WHERE status = 'OPEN'").all().map((r) => r.index_name);
