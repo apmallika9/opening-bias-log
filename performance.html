@@ -111,6 +111,7 @@
     .table-wrap { overflow-x: auto; }
     table { width: 100%; border-collapse: collapse; font-size: 0.82rem; white-space: nowrap; }
     th, td { padding: 8px 10px; text-align: left; border-bottom: 1px solid var(--border); }
+    td.ctx { white-space: normal; min-width: 280px; max-width: 360px; color: var(--muted); }
     th { color: var(--muted); font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.05em; position: sticky; top: 0; background: var(--card); }
     td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
     tbody tr:hover { background: rgba(255, 255, 255, 0.03); }
@@ -311,7 +312,7 @@
     function contextText(d) {
       if (!d) return "—";
       const parts = [];
-      if (d.pcr != null) parts.push(`PCR ${fmt(d.pcr)}`);
+      if (d.pcr != null) parts.push(`PCR ${fmt(d.pcr, 2)}`);
       if (d.maxPain != null) parts.push(`MP ${fmt(d.maxPain)}`);
       if (d.vwap != null) parts.push(`VWAP ${fmt(d.vwap)} (${d.aboveVwap ? "above" : "below"})`);
       if (d.basis != null) parts.push(`Basis ${fmt(d.basis)}`);
@@ -348,7 +349,7 @@
           <td>${s.status === "CLOSED" ? (s.hit25PtScalp ? "✅" : "❌") : "—"}</td>
           <td>${escapeHtml(s.targetZone || s.details?.targetZone) || "—"}</td>
           <td class="num">${fmt(s.hardStopLoss)}</td>
-          <td>${contextText(s.details)}</td>
+          <td class="ctx">${contextText(s.details)}</td>
         </tr>`).join("");
     }
 
