@@ -496,25 +496,62 @@ function checkLevels(price, prev) {
 /* ---------- Extra tokens (open Kite positions) ---------- */
 
 const extraTokens = new Set();
+// Option ladder tokens (option-ladder.js): spots + 3 PE / 3 CE per index, streamed in full mode for OHLC,
+// depth and buy/sell quantity. A token in more than one set stays in full mode.
+const ladderTokens = new Set();
+const BASE_TOKENS = new Set([NIFTY_TOKEN, SENSEX_TOKEN, BANKNIFTY_TOKEN]);
 const tickListeners = new Set();
+
+export const LADDER_INDICES = {
+  NIFTY: { key: "NIFTY", label: "NIFTY 50", spotSymbol: "NSE:NIFTY 50", spotToken: NIFTY_TOKEN, exchange: "NFO", name: "NIFTY", bracketStep: 100 },
+  BANKNIFTY: { key: "BANKNIFTY", label: "BANK NIFTY", spotSymbol: "NSE:NIFTY BANK", spotToken: BANKNIFTY_TOKEN, exchange: "NFO", name: "BANKNIFTY", bracketStep: 500 },
+  SENSEX: { key: "SENSEX", label: "SENSEX", spotSymbol: "BSE:SENSEX", spotToken: SENSEX_TOKEN, exchange: "BFO", name: "SENSEX", bracketStep: 500 },
+};
 
 // position-watcher keeps open NFO/BFO position tokens on the same socket for tick-level P&L.
 export function setExtraTokens(tokens) {
-  const next = new Set((tokens || []).map(Number).filter((t) => t > 0 && t !== NIFTY_TOKEN && t !== SENSEX_TOKEN));
+  const next = new Set((tokens || []).map(Number).filter((t) => t > 0 && !BASE_TOKENS.has(t)));
   const added = [...next].filter((t) => !extraTokens.has(t));
-  const removed = [...extraTokens].filter((t) => !next.has(t));
+  const removed = [...extraTokens].filter((t) => !next.has(t) && !ladderTokens.has(t));
   extraTokens.clear();
   for (const t of next) extraTokens.add(t);
   if (!ticker || !state.connected) return;
   try {
     if (added.length) {
       ticker.subscribe(added);
-      ticker.setMode(ticker.modeLTP, added);
+      const ltpOnly = added.filter((t) => !ladderTokens.has(t));
+      if (ltpOnly.length) ticker.setMode(ticker.modeLTP, ltpOnly);
     }
     if (removed.length) ticker.unsubscribe(removed);
   } catch (err) {
     state.lastError = `Position token subscribe failed: ${err.message}`;
   }
+}
+
+export function setLadderTokens(tokens) {
+  const next = new Set((tokens || []).map(Number).filter((t) => t > 0));
+  const added = [...next].filter((t) => !ladderTokens.has(t));
+  const removed = [...ladderTokens].filter((t) => !next.has(t));
+  ladderTokens.clear();
+  for (const t of next) ladderTokens.add(t);
+  if (!ticker || !state.connected) return;
+  try {
+    if (added.length) {
+      ticker.subscribe(added);
+      ticker.setMode(ticker.modeFull, added);
+    }
+    const stillNeeded = (t) => extraTokens.has(t) || BASE_TOKENS.has(t);
+    const drop = removed.filter((t) => !stillNeeded(t));
+    if (drop.length) ticker.unsubscribe(drop);
+    const backToLtp = removed.filter(stillNeeded);
+    if (backToLtp.length) ticker.setMode(ticker.modeLTP, backToLtp);
+  } catch (err) {
+    state.lastError = `Option ladder subscribe failed: ${err.message}`;
+  }
+}
+
+export function isTickerConnected() {
+  return Boolean(ticker && state.connected);
 }
 
 export function addTickListener(fn) {
@@ -580,9 +617,11 @@ async function startTicker() {
       disconnectedSinceMs = 0;
       state.status = "live";
       state.lastError = null;
-      const all = [...tokens, ...extraTokens];
-      ticker.subscribe(all);
-      ticker.setMode(ticker.modeLTP, all);
+      const ltp = [...new Set([...tokens, ...extraTokens])].filter((t) => !ladderTokens.has(t));
+      const full = [...ladderTokens];
+      ticker.subscribe([...ltp, ...full]);
+      ticker.setMode(ticker.modeLTP, ltp);
+      if (full.length) ticker.setMode(ticker.modeFull, full);
       broadcast();
     });
     ticker.on("ticks", onTicks);

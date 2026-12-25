@@ -35,6 +35,7 @@ import { startPositionWatcher } from "./position-watcher.js";
 import { getSignalPerformance, normalizeIndexFilter, signalCsvLines } from "./signal-tracker.js";
 import { deleteJournal, getDb, getDbStats, listJournal, upsertJournal } from "./db.js";
 import { simulateDay } from "./simulate-day.js";
+import { addLadderSseClient, getLadderSnapshot, normalizeIndex, startOptionLadders } from "./option-ladder.js";
 
 dotenv.config();
 
@@ -47,6 +48,12 @@ const PAGES = {
   "/performance.html": "performance.html",
   "/simulator": "simulator.html",
   "/simulator.html": "simulator.html",
+  "/nifty": "option-ladder.html",
+  "/nifty.html": "option-ladder.html",
+  "/banknifty": "option-ladder.html",
+  "/banknifty.html": "option-ladder.html",
+  "/sensex": "option-ladder.html",
+  "/sensex.html": "option-ladder.html",
 };
 const PORT = Number(process.env.PORT) || 3000;
 const MAX_BODY_BYTES = 10 * 1024;
@@ -306,6 +313,30 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  if (req.method === "GET" && (url.pathname === "/ticker/snapshot" || url.pathname === "/sensex/snapshot")) {
+    const index = url.pathname === "/sensex/snapshot" ? "SENSEX" : normalizeIndex(url.searchParams.get("index"));
+    if (!index) {
+      send(res, 400, { ok: false, error: "index must be NIFTY, BANKNIFTY or SENSEX" });
+      return;
+    }
+    try {
+      send(res, 200, await getLadderSnapshot(index));
+    } catch (err) {
+      send(res, 503, { ok: false, error: err.message });
+    }
+    return;
+  }
+
+  if (req.method === "GET" && (url.pathname === "/ticker/stream" || url.pathname === "/sensex/stream")) {
+    const index = url.pathname === "/sensex/stream" ? "SENSEX" : normalizeIndex(url.searchParams.get("index"));
+    if (!index) {
+      send(res, 400, { ok: false, error: "index must be NIFTY, BANKNIFTY or SENSEX" });
+      return;
+    }
+    addLadderSseClient(index, req, res);
+    return;
+  }
+
   if (req.method === "POST" && (JOBS[url.pathname] || WATCHER_ACTIONS[url.pathname])) {
     if (!authorized(req)) {
       send(res, 401, { ok: false, error: "unauthorized" });
@@ -333,4 +364,5 @@ server.listen(PORT, () => {
   getDb();
   startWsWatcher();
   startPositionWatcher();
+  startOptionLadders();
 });

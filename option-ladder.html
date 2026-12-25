@@ -1,0 +1,536 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Live Option Ladder</title>
+  <style>
+    :root {
+      --bg: #070d16;
+      --card: #0e1726;
+      --card-2: #132033;
+      --text: #f5f7fa;
+      --muted: #a6b3c7;
+      --accent: #ff6a00;
+      --accent-hover: #ff8229;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --bad: #f87171;
+      --border: rgba(255, 255, 255, 0.11);
+      --flash-up: rgba(34, 197, 94, 0.28);
+      --flash-down: rgba(248, 113, 113, 0.28);
+      color-scheme: dark;
+    }
+    body.light {
+      --bg: #f4f6fa;
+      --card: #ffffff;
+      --card-2: #eef2f8;
+      --text: #0f172a;
+      --muted: #52607a;
+      --accent: #e25d00;
+      --accent-hover: #c94f00;
+      --ok: #15803d;
+      --warn: #b45309;
+      --bad: #dc2626;
+      --border: rgba(15, 23, 42, 0.12);
+      --flash-up: rgba(21, 128, 61, 0.18);
+      --flash-down: rgba(220, 38, 38, 0.18);
+      color-scheme: light;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.55;
+      padding: 24px 16px 64px;
+    }
+    .wrap { max-width: 1280px; margin: 0 auto; }
+    .topnav { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 16px; }
+    .topnav a {
+      padding: 6px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--card-2);
+      color: var(--text);
+      font-size: 0.85rem;
+      font-weight: 600;
+      text-decoration: none;
+    }
+    .topnav a:hover { border-color: var(--accent); }
+    .topnav a.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 12px;
+      margin-bottom: 18px;
+      padding-bottom: 14px;
+      border-bottom: 1px solid var(--border);
+    }
+    h1 { font-size: 1.4rem; }
+    .sub { color: var(--muted); font-size: 0.9rem; }
+    button {
+      background: var(--card-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 7px 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button:hover { border-color: var(--accent); }
+    .switcher { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
+    .switcher a {
+      padding: 7px 16px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--muted);
+      font-weight: 800;
+      font-size: 0.85rem;
+      letter-spacing: 0.03em;
+      text-decoration: none;
+    }
+    .switcher a:hover { border-color: var(--accent); color: var(--text); }
+    .switcher a.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+    .banner {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 12px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px 18px;
+      margin-bottom: 18px;
+    }
+    .banner .label { color: var(--muted); font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.06em; }
+    .banner .spot { font-size: 2rem; font-weight: 800; font-variant-numeric: tabular-nums; transition: background 0.4s; border-radius: 6px; }
+    .banner .val { font-size: 1.15rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+    .status {
+      display: inline-block;
+      padding: 5px 10px;
+      border-radius: 8px;
+      font-weight: 700;
+      font-size: 0.85rem;
+      border: 1px solid var(--border);
+      background: var(--card-2);
+    }
+    .status.live { color: var(--ok); border-color: var(--ok); }
+    .status.closed { color: var(--warn); border-color: var(--warn); }
+    .status.down { color: var(--bad); border-color: var(--bad); }
+    .up { color: var(--ok); }
+    .down { color: var(--bad); }
+    .flat { color: var(--muted); }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+    @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px 16px;
+      overflow-x: auto;
+    }
+    .card h2 { font-size: 1.05rem; margin-bottom: 10px; display: flex; align-items: center; gap: 8px; }
+    .card.puts h2 { color: var(--bad); }
+    .card.calls h2 { color: var(--ok); }
+    table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+    th, td { padding: 9px 8px; text-align: right; border-bottom: 1px solid var(--border); white-space: nowrap; }
+    th { color: var(--muted); font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.05em; font-weight: 600; }
+    th:first-child, td:first-child { text-align: left; }
+    td.name { font-weight: 700; }
+    td.name .name-row { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    td.name small { display: block; color: var(--muted); font-weight: 400; font-size: 0.72rem; }
+    .badge {
+      display: inline-block;
+      padding: 1px 6px;
+      border-radius: 5px;
+      font-size: 0.68rem;
+      font-weight: 800;
+      letter-spacing: 0.03em;
+      line-height: 1.4;
+      vertical-align: middle;
+    }
+    .badge-hi { background: rgba(34, 197, 94, 0.22); color: #4ade80; border: 1px solid rgba(34, 197, 94, 0.55); }
+    .badge-lo { background: rgba(248, 113, 113, 0.22); color: #fca5a5; border: 1px solid rgba(248, 113, 113, 0.55); }
+    body.light .badge-hi { background: rgba(21, 128, 61, 0.14); color: #15803d; border-color: rgba(21, 128, 61, 0.45); }
+    body.light .badge-lo { background: rgba(220, 38, 38, 0.14); color: #b91c1c; border-color: rgba(220, 38, 38, 0.45); }
+    td.price { font-weight: 800; font-size: 1.02rem; }
+    td.price .chg { font-size: 0.78rem; font-weight: 700; margin-left: 6px; }
+    td.price.day-high { background: rgba(34, 197, 94, 0.24); color: #4ade80; border-radius: 6px; }
+    td.price.day-low { background: rgba(248, 113, 113, 0.24); color: #fca5a5; border-radius: 6px; }
+    body.light td.price.day-high { background: rgba(21, 128, 61, 0.16); color: #15803d; }
+    body.light td.price.day-low { background: rgba(220, 38, 38, 0.16); color: #b91c1c; }
+    .strength {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 0.74rem;
+      font-weight: 800;
+      border: 1px solid transparent;
+      cursor: help;
+    }
+    .strength-strong { background: rgba(16, 185, 129, 0.2); color: #34d399; border-color: rgba(16, 185, 129, 0.55); }
+    .strength-building { background: rgba(245, 158, 11, 0.18); color: #fbbf24; border-color: rgba(245, 158, 11, 0.5); }
+    .strength-weak { background: rgba(100, 116, 139, 0.2); color: #cbd5e1; border-color: rgba(248, 113, 113, 0.35); }
+    body.light .strength-strong { color: #047857; }
+    body.light .strength-building { color: #b45309; }
+    body.light .strength-weak { color: #475569; }
+    .stab {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 0.74rem;
+      font-weight: 800;
+      border: 1px solid transparent;
+      cursor: help;
+    }
+    .stab-ok { background: rgba(34, 197, 94, 0.16); color: #4ade80; border-color: rgba(34, 197, 94, 0.45); }
+    .stab-warn { background: rgba(245, 158, 11, 0.16); color: #fbbf24; border-color: rgba(245, 158, 11, 0.5); }
+    .stab-danger { background: rgba(248, 113, 113, 0.18); color: #fca5a5; border-color: rgba(248, 113, 113, 0.55); }
+    .stab-muted { color: var(--muted); border-color: var(--border); font-weight: 600; }
+    body.light .stab-ok { color: #15803d; }
+    body.light .stab-warn { color: #b45309; }
+    body.light .stab-danger { color: #b91c1c; }
+    .stab-sub { display: block; color: var(--muted); font-size: 0.68rem; font-weight: 500; margin-top: 2px; }
+    .oi { font-weight: 700; font-size: 0.85rem; cursor: help; padding: 2px 6px; border-radius: 6px; }
+    .oi-unwind { color: #34d399; background: rgba(16, 185, 129, 0.14); }
+    .oi-building { color: #fbbf24; background: rgba(245, 158, 11, 0.12); }
+    .oi-writing { color: #f87171; background: rgba(248, 113, 113, 0.14); }
+    .oi-neutral { color: var(--muted); }
+    body.light .oi-unwind { color: #047857; }
+    body.light .oi-building { color: #b45309; }
+    body.light .oi-writing { color: #b91c1c; }
+    .dominance {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px 16px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 14px;
+      margin-bottom: 14px;
+      font-variant-numeric: tabular-nums;
+    }
+    .dominance.puts-dom { border-color: rgba(248, 113, 113, 0.55); background: linear-gradient(90deg, rgba(248, 113, 113, 0.14), var(--card) 55%); }
+    .dominance.calls-dom { border-color: rgba(34, 197, 94, 0.55); background: linear-gradient(90deg, rgba(34, 197, 94, 0.14), var(--card) 55%); }
+    .dom-title { font-weight: 800; font-size: 0.92rem; letter-spacing: 0.02em; }
+    .dom-metrics { display: flex; flex-wrap: wrap; gap: 14px; font-size: 0.85rem; color: var(--muted); }
+    .dom-metrics strong { font-weight: 700; }
+    .dom-track { flex: 1 1 180px; max-width: 280px; height: 8px; border-radius: 99px; background: var(--card-2); overflow: hidden; display: flex; }
+    .dom-pe { background: var(--bad); height: 100%; transition: width 0.35s ease; }
+    .dom-ce { background: var(--ok); height: 100%; transition: width 0.35s ease; }
+    tr { transition: background 0.6s ease; }
+    tr.flash-up, .spot.flash-up { background: var(--flash-up); transition: none; }
+    tr.flash-down, .spot.flash-down { background: var(--flash-down); transition: none; }
+    .foot { color: var(--muted); font-size: 0.8rem; margin-top: 14px; }
+    .err { color: var(--bad); font-size: 0.85rem; margin-top: 8px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <nav class="topnav">
+      <a href="./">📓 Bias Log</a>
+      <a href="./watch.html">📡 Live Watch</a>
+      <a href="./nifty.html" data-index="NIFTY">📈 Nifty Ticker</a>
+      <a href="./banknifty.html" data-index="BANKNIFTY">📈 Bank Nifty Ticker</a>
+      <a href="./sensex.html" data-index="SENSEX">📈 Sensex Ticker</a>
+      <a href="./performance.html">📊 Signal Performance</a>
+      <a href="./simulator.html">⏪ Replay Simulator</a>
+    </nav>
+    <header>
+      <div>
+        <h1 id="title">Live Option Ladder</h1>
+        <p class="sub" id="subtitle"></p>
+      </div>
+      <button id="theme" type="button">🌓 Light</button>
+    </header>
+
+    <nav class="switcher" aria-label="Index">
+      <a href="./nifty.html" data-index="NIFTY">NIFTY 50</a>
+      <a href="./banknifty.html" data-index="BANKNIFTY">BANK NIFTY</a>
+      <a href="./sensex.html" data-index="SENSEX">SENSEX</a>
+    </nav>
+
+    <section class="banner">
+      <div>
+        <div class="label" id="spot-label">Spot</div>
+        <div class="spot" id="spot">—</div>
+      </div>
+      <div>
+        <div class="label">Day Change</div>
+        <div class="val" id="change">—</div>
+      </div>
+      <div>
+        <div class="label">Active Expiry</div>
+        <div class="val" id="expiry">—</div>
+      </div>
+      <div>
+        <div class="label">Connection</div>
+        <div><span class="status" id="status">Connecting…</span></div>
+        <div class="sub" id="updated"></div>
+      </div>
+    </section>
+    <div class="err" id="error" hidden></div>
+
+    <section class="dominance" id="dominance" hidden>
+      <div class="dom-title" id="dom-label">—</div>
+      <div class="dom-metrics">
+        <span>PE avg vs Open: <strong id="dom-pe">—</strong></span>
+        <span>CE avg vs Open: <strong id="dom-ce">—</strong></span>
+      </div>
+      <div class="dom-track" aria-hidden="true">
+        <div class="dom-pe" id="dom-pe-bar" style="width:50%"></div>
+        <div class="dom-ce" id="dom-ce-bar" style="width:50%"></div>
+      </div>
+    </section>
+
+    <section class="grid">
+      <div class="card puts">
+        <h2>🔻 PUTS</h2>
+        <table>
+          <thead><tr><th>Strike Name</th><th>Price</th><th>Strength</th><th>Stability</th><th>OI (Δ%)</th><th>Open</th><th>High</th><th>Low</th><th>Close</th></tr></thead>
+          <tbody id="pe-body"><tr><td colspan="9" class="flat">Loading…</td></tr></tbody>
+        </table>
+      </div>
+      <div class="card calls">
+        <h2>🔺 CALLS</h2>
+        <table>
+          <thead><tr><th>Strike Name</th><th>Price</th><th>Strength</th><th>Stability</th><th>OI (Δ%)</th><th>Open</th><th>High</th><th>Low</th><th>Close</th></tr></thead>
+          <tbody id="ce-body"><tr><td colspan="9" class="flat">Loading…</td></tr></tbody>
+        </table>
+      </div>
+    </section>
+    <p class="foot">Close is the previous session close; % change is price vs close. The ladder re-centres automatically when spot crosses into a new <span id="step-label">strike</span> bracket.</p>
+  </div>
+
+  <script>
+    const THEME_KEY = "obl-ladder-theme";
+    const INDICES = {
+      NIFTY: { label: "NIFTY 50", spot: "NSE:NIFTY 50", exchange: "NFO", step: 100 },
+      BANKNIFTY: { label: "BANK NIFTY", spot: "NSE:NIFTY BANK", exchange: "NFO", step: 500 },
+      SENSEX: { label: "SENSEX", spot: "BSE:SENSEX", exchange: "BFO", step: 500 },
+    };
+    const page = location.pathname.split("/").pop().replace(/\.html$/, "").toLowerCase();
+    const INDEX = page === "nifty" ? "NIFTY" : page === "banknifty" ? "BANKNIFTY" : "SENSEX";
+    const CFG = INDICES[INDEX];
+    const $ = (id) => document.getElementById(id);
+
+    document.title = `${CFG.label} Live Ticker & ${CFG.step}-Pt Option Ladder`;
+    $("title").textContent = `${CFG.label} Live Ticker & ${CFG.step}-Pt Option Ladder`;
+    $("subtitle").textContent = `${CFG.spot} spot with the three nearest ${CFG.step}-point PE strikes at or below spot and CE strikes above it, on the nearest ${CFG.exchange} expiry. Ticks stream from Kite during 09:15–15:30 IST.`;
+    $("spot-label").textContent = `${CFG.label} Spot`;
+    $("step-label").textContent = `${CFG.step}-point`;
+    document.querySelectorAll("[data-index]").forEach((a) => a.classList.toggle("active", a.dataset.index === INDEX));
+    const lastPrices = new Map();
+    let lastSpot = null;
+    let source = null;
+
+    const fmt = (n, digits = 2) => (Number.isFinite(Number(n)) && n !== null
+      ? Number(n).toLocaleString("en-IN", { minimumFractionDigits: digits, maximumFractionDigits: digits })
+      : "—");
+    const dirClass = (n) => (n > 0 ? "up" : n < 0 ? "down" : "flat");
+    const signed = (n, digits = 2) => (n > 0 ? "+" : "") + fmt(n, digits);
+    const escapeHtml = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+    function flash(el, prev, next) {
+      if (prev === null || prev === undefined || next === null || next === prev) return;
+      const cls = next > prev ? "flash-up" : "flash-down";
+      el.classList.remove("flash-up", "flash-down");
+      void el.offsetWidth;
+      el.classList.add(cls);
+      setTimeout(() => el.classList.remove(cls), 450);
+    }
+
+    function rowHtml(r) {
+      const hasOhl = r.price > 0 && r.open > 0;
+      const isDayHigh = hasOhl && r.high > 0 && r.price >= r.high * 0.995 && r.price > r.open;
+      const isDayLow = !isDayHigh && hasOhl && r.low > 0 && r.price <= r.low * 1.005 && r.price < r.open;
+      const badge = isDayHigh
+        ? `<span class="badge badge-hi">🔥 DAY HIGH</span>`
+        : isDayLow
+          ? `<span class="badge badge-lo">🔻 DAY LOW</span>`
+          : "";
+      const priceCls = isDayHigh ? "day-high" : isDayLow ? "day-low" : dirClass(r.changePct);
+      const chg = r.changePct === null || r.changePct === undefined
+        ? ""
+        : `<span class="chg ${dirClass(r.changePct)}">${signed(r.changePct)}%</span>`;
+      return `<td class="name"><span class="name-row">${escapeHtml(r.label)}${badge}</span><small>${escapeHtml(r.tradingsymbol || "not listed")}</small></td>`
+        + `<td class="price ${priceCls}">${fmt(r.price)}${chg}</td>`
+        + `<td>${strengthPill(r)}</td>`
+        + `<td>${stabilityCell(r)}</td>`
+        + `<td>${oiCell(r)}</td>`
+        + `<td>${fmt(r.open)}</td><td>${fmt(r.high)}</td><td>${fmt(r.low)}</td><td>${fmt(r.close)}</td>`;
+    }
+
+    function strengthPill(r) {
+      if (r.strengthScore === null || r.strengthScore === undefined) return `<span class="flat">—</span>`;
+      const tier = r.strengthScore >= 75 ? "strong" : r.strengthScore >= 45 ? "building" : "weak";
+      const tip = `Spread ${fmt(r.spreadPct)}% · Gain vs Open ${signed(r.openGainPct)}% · OI Δ ${r.openOi > 0 ? `${signed(r.oiChangePct, 1)}%` : "pending"}`;
+      return `<span class="strength strength-${tier}" title="${escapeHtml(tip)}">${escapeHtml(r.strengthLabel)} ${r.strengthScore}%</span>`;
+    }
+
+    function stabilityCell(r) {
+      if (!r.stabilityLabel) {
+        const n = r.ticks3m || 0;
+        return `<span class="stab stab-muted" title="Needs 4 live ticks in the last 3 minutes">⏳ ${n}/4 ticks</span>`;
+      }
+      const sub = `3m Swing: ${fmt(r.swing3mPct, 1)}% · Eff: ${fmt(r.efficiency, 2)}`;
+      return `<span class="stab stab-${escapeHtml(r.stabilityTone)}" title="${escapeHtml(`${sub} · Spread ${fmt(r.spreadPct)}%`)}">${escapeHtml(r.stabilityLabel)}</span>`
+        + `<small class="stab-sub">${escapeHtml(sub)}</small>`;
+    }
+
+    function fmtOi(n) {
+      if (!(n > 0)) return "—";
+      if (n >= 1e7) return `${(n / 1e7).toFixed(2)}Cr`;
+      if (n >= 1e5) return `${(n / 1e5).toFixed(1)}L`;
+      if (n >= 1e3) return `${(n / 1e3).toFixed(1)}K`;
+      return String(n);
+    }
+
+    function oiCell(r) {
+      if (!(r.oi > 0)) return `<span class="flat">—</span>`;
+      const hasDelta = r.openOi > 0;
+      const delta = hasDelta ? ` (${r.oiChangePct > 0 ? "+" : ""}${Number(r.oiChangePct).toFixed(1)}%)` : "";
+      const cls = !hasDelta ? "oi-neutral"
+        : r.oiChangePct < 0 && r.price > r.open ? "oi-unwind"
+          : r.oiChangePct >= 10 ? "oi-writing"
+            : r.oiChangePct > 0 ? "oi-building"
+              : "oi-neutral";
+      const tip = [
+        r.oiTag || "Neutral OI",
+        `Open OI ${hasDelta ? fmtOi(r.openOi) : "pending"}`,
+        r.oiDayLow && r.oiDayHigh ? `Day range ${fmtOi(r.oiDayLow)} – ${fmtOi(r.oiDayHigh)}` : "",
+      ].filter(Boolean).join(" · ");
+      return `<span class="oi ${cls}" title="${escapeHtml(tip)}">${fmtOi(r.oi)}${delta}</span>`;
+    }
+
+    function avgMoveFromOpen(rows) {
+      const moves = (rows || [])
+        .filter((r) => Number(r.price) > 0 && Number(r.open) > 0)
+        .map((r) => ((r.price - r.open) / r.open) * 100);
+      if (!moves.length) return null;
+      return moves.reduce((a, b) => a + b, 0) / moves.length;
+    }
+
+    function renderDominance(peStrikes, ceStrikes) {
+      const el = $("dominance");
+      const peAvg = avgMoveFromOpen(peStrikes);
+      const ceAvg = avgMoveFromOpen(ceStrikes);
+      if (peAvg === null && ceAvg === null) {
+        el.hidden = true;
+        return;
+      }
+      el.hidden = false;
+      const peVal = peAvg ?? 0;
+      const ceVal = ceAvg ?? 0;
+      const diff = ceVal - peVal;
+      el.className = `dominance ${diff > 0.5 ? "calls-dom" : diff < -0.5 ? "puts-dom" : ""}`;
+      $("dom-label").textContent = diff > 0.5
+        ? "🟢 CALLS DOMINATING"
+        : diff < -0.5
+          ? "🔴 PUTS DOMINATING"
+          : "⚪ BALANCED";
+      const peEl = $("dom-pe");
+      peEl.textContent = peAvg === null ? "—" : `${signed(peAvg)}%`;
+      peEl.className = dirClass(peAvg);
+      const ceEl = $("dom-ce");
+      ceEl.textContent = ceAvg === null ? "—" : `${signed(ceAvg)}%`;
+      ceEl.className = dirClass(ceAvg);
+      // Split bar: map advantage in [-100, +100] % pts into [10%, 90%] PE share.
+      const peShare = Math.max(10, Math.min(90, 50 - diff * 0.4));
+      $("dom-pe-bar").style.width = `${peShare.toFixed(1)}%`;
+      $("dom-ce-bar").style.width = `${(100 - peShare).toFixed(1)}%`;
+    }
+
+    function renderTable(bodyId, rows) {
+      const body = $(bodyId);
+      if (!rows?.length) {
+        body.innerHTML = `<tr><td colspan="9" class="flat">No strikes resolved yet.</td></tr>`;
+        return;
+      }
+      const keys = rows.map((r) => String(r.instrumentToken || r.label)).join(",");
+      if (body.dataset.keys !== keys) {
+        body.innerHTML = rows.map((r) => `<tr data-key="${escapeHtml(r.instrumentToken || r.label)}"></tr>`).join("");
+        body.dataset.keys = keys;
+      }
+      rows.forEach((r, i) => {
+        const tr = body.children[i];
+        const key = String(r.instrumentToken || r.label);
+        tr.innerHTML = rowHtml(r);
+        flash(tr, lastPrices.get(key), r.price);
+        if (r.price !== null) lastPrices.set(key, r.price);
+      });
+    }
+
+    function render(s) {
+      if (!s) return;
+      const spotEl = $("spot");
+      spotEl.textContent = fmt(s.spot);
+      flash(spotEl, lastSpot, s.spot);
+      if (s.spot !== null) lastSpot = s.spot;
+
+      const change = $("change");
+      change.className = `val ${dirClass(s.change)}`;
+      change.textContent = s.change === null ? "—" : `${signed(s.change)} pts (${signed(s.changePct)}%)`;
+      $("expiry").textContent = s.expiry || "—";
+
+      const status = $("status");
+      status.className = `status ${s.status === "LIVE" ? "live" : "closed"}`;
+      status.textContent = s.statusLabel || s.status;
+      $("updated").textContent = s.updatedAtIst ? `Updated ${s.updatedAtIst} · ${s.source === "ticks" ? "ticker" : "REST quote"}` : "";
+
+      const err = $("error");
+      err.hidden = !s.error;
+      err.textContent = s.error || "";
+
+      renderDominance(s.peStrikes, s.ceStrikes);
+      renderTable("pe-body", s.peStrikes);
+      renderTable("ce-body", s.ceStrikes);
+    }
+
+    async function loadSnapshot() {
+      try {
+        const res = await fetch(`./ticker/snapshot?index=${INDEX}`, { cache: "no-store" });
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.error || `HTTP ${res.status}`);
+        render(data);
+      } catch (err) {
+        $("error").hidden = false;
+        $("error").textContent = `Snapshot failed: ${err.message}`;
+      }
+    }
+
+    function connectStream() {
+      if (source) source.close();
+      source = new EventSource(`./ticker/stream?index=${INDEX}`);
+      source.onmessage = (ev) => {
+        try { render(JSON.parse(ev.data)); } catch { /* ignore malformed frame */ }
+      };
+      source.onerror = () => {
+        const status = $("status");
+        status.className = "status down";
+        status.textContent = "🔴 STREAM RECONNECTING…";
+      };
+    }
+
+    function applyTheme(light) {
+      document.body.classList.toggle("light", light);
+      $("theme").textContent = light ? "🌙 Dark" : "🌓 Light";
+    }
+    $("theme").addEventListener("click", () => {
+      const light = !document.body.classList.contains("light");
+      applyTheme(light);
+      localStorage.setItem(THEME_KEY, light ? "light" : "dark");
+    });
+
+    applyTheme(localStorage.getItem(THEME_KEY) === "light");
+    loadSnapshot().then(connectStream);
+    // Off-hours the stream is quiet; refresh the REST-backed snapshot periodically.
+    setInterval(() => { if ($("status").classList.contains("closed")) loadSnapshot(); }, 5 * 60 * 1000);
+  </script>
+</body>
+</html>
