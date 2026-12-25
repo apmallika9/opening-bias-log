@@ -73,11 +73,25 @@ function fromQuote(q, source, receivedAtMs = Date.now()) {
   };
 }
 
+const listeners = new Set();
+
+export function addGiftNiftyListener(fn) {
+  listeners.add(fn);
+  return () => listeners.delete(fn);
+}
+
+function notifyAll() {
+  try { onUpdate(); } catch { /* broadcast errors must not stop the feed */ }
+  for (const fn of listeners) {
+    try { fn(); } catch { /* listener errors must not stop the feed */ }
+  }
+}
+
 function publish(next) {
   const prev = latest;
   latest = next;
   if (!prev || prev.lastPrice !== next.lastPrice || prev.tickTimeIst !== next.tickTimeIst) {
-    try { onUpdate(); } catch { /* broadcast errors must not stop the feed */ }
+    notifyAll();
   }
 }
 
@@ -122,7 +136,7 @@ async function connect() {
     t.on("connect", () => {
       t.subscribe([GIFT_TOKEN]);
       t.setMode(t.modeFull, [GIFT_TOKEN]);
-      onUpdate();
+      notifyAll();
     });
     t.on("ticks", (ticks) => {
       const tick = ticks.find((x) => x.instrument_token === GIFT_TOKEN);

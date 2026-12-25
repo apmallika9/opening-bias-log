@@ -1,6 +1,7 @@
 import { getKiteAuthHeaders, getKiteSession, istDateString } from "./kite-auth.js";
 import { contractsForExpiry, fetchQuotes, loadInstruments, nearestExpiry } from "./kite-data.js";
 import { LADDER_INDICES, addTickListener, isTickerConnected, setLadderTokens } from "./ws-watcher.js";
+import { addGiftNiftyListener, getGiftNifty } from "./gift-nifty.js";
 
 // Live 3 PE + 3 CE option ladder per index (NIFTY, BANKNIFTY, SENSEX): PE strikes at/below spot and CE strikes
 // above it on the nearest expiry, streamed in full mode on the shared KiteTicker, with a Kite REST quote
@@ -442,6 +443,7 @@ function snapshot(l) {
     marketOpen: inMarketHours(),
     tickerConnected: isTickerConnected(),
     serverTimeIst: istParts().hms,
+    ...(l.cfg.key === "NIFTY" ? { giftNifty: getGiftNifty() } : {}),
   };
 }
 
@@ -501,6 +503,7 @@ async function maintain() {
 
 export function startOptionLadders() {
   addTickListener(onTicks);
+  addGiftNiftyListener(() => scheduleBroadcast(ladders.NIFTY));
   syncTickerTokens();
   maintain();
   setInterval(maintain, MAINTENANCE_MS);

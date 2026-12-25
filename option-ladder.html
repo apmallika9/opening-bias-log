@@ -256,6 +256,11 @@
     </nav>
 
     <section class="banner">
+      <div id="gift-tile" hidden>
+        <div class="label">GIFT NIFTY <span id="gift-state"></span></div>
+        <div class="spot" id="gift-spot">—</div>
+        <div class="sub" id="gift-change">—</div>
+      </div>
       <div>
         <div class="label" id="spot-label">Spot</div>
         <div class="spot" id="spot">—</div>
@@ -324,7 +329,9 @@
     $("subtitle").textContent = `${CFG.spot} spot with the three nearest ${CFG.step}-point PE strikes at or below spot and CE strikes above it, on the nearest ${CFG.exchange} expiry. Ticks stream from Kite during 09:15–15:30 IST.`;
     $("spot-label").textContent = `${CFG.label} Spot`;
     $("step-label").textContent = `${CFG.step}-point`;
+    if (INDEX === "NIFTY") $("gift-tile").hidden = false;
     document.querySelectorAll("[data-index]").forEach((a) => a.classList.toggle("active", a.dataset.index === INDEX));
+    let lastGift = null;
     const lastPrices = new Map();
     let lastSpot = null;
     let source = null;
@@ -466,8 +473,32 @@
       });
     }
 
+    function renderGift(gn) {
+      if (INDEX !== "NIFTY") return;
+      const spotEl = $("gift-spot");
+      const chgEl = $("gift-change");
+      const stateEl = $("gift-state");
+      if (!gn || !gn.lastPrice) {
+        spotEl.textContent = "—";
+        chgEl.textContent = "Waiting for quote…";
+        stateEl.textContent = "";
+        return;
+      }
+      spotEl.textContent = fmt(gn.lastPrice);
+      flash(spotEl, lastGift, gn.lastPrice);
+      lastGift = gn.lastPrice;
+      const diff = gn.change;
+      const pct = gn.changePct;
+      chgEl.className = `sub ${dirClass(diff)}`;
+      chgEl.textContent = diff === null || diff === undefined
+        ? (gn.tickTimeIst || "")
+        : `${signed(diff)} pts (${signed(pct)}%) · ${gn.tickTimeIst || ""}`;
+      stateEl.textContent = gn.live ? "🟢 LIVE" : "⏸";
+    }
+
     function render(s) {
       if (!s) return;
+      renderGift(s.giftNifty);
       const spotEl = $("spot");
       spotEl.textContent = fmt(s.spot);
       flash(spotEl, lastSpot, s.spot);
