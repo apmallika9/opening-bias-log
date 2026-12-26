@@ -1,0 +1,1052 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Options Strike Edge &amp; Order-Flow Predictor</title>
+  <style>
+    :root {
+      --bg: #070d16;
+      --card: #0e1726;
+      --card-2: #132033;
+      --text: #f5f7fa;
+      --muted: #a6b3c7;
+      --accent: #ff6a00;
+      --accent-hover: #ff8229;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --bad: #f87171;
+      --border: rgba(255, 255, 255, 0.11);
+      color-scheme: dark;
+    }
+    body.light {
+      --bg: #f4f6fa;
+      --card: #ffffff;
+      --card-2: #eef2f8;
+      --text: #0f172a;
+      --muted: #52607a;
+      --accent: #e25d00;
+      --accent-hover: #c94f00;
+      --ok: #15803d;
+      --warn: #b45309;
+      --bad: #dc2626;
+      --border: rgba(15, 23, 42, 0.12);
+      color-scheme: light;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+      padding: 24px 16px 64px;
+    }
+    .wrap { max-width: 1340px; margin: 0 auto; }
+    .topnav { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 16px; }
+    .topnav a {
+      padding: 6px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--card-2);
+      color: var(--text);
+      font-size: 0.85rem;
+      font-weight: 600;
+      text-decoration: none;
+    }
+    .topnav a:hover { border-color: var(--accent); }
+    .topnav a.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 18px;
+      padding-bottom: 14px;
+      border-bottom: 1px solid var(--border);
+    }
+    h1 { font-size: 1.5rem; }
+    h2 { font-size: 1.05rem; margin-bottom: 12px; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+    .sub { color: var(--muted); font-size: 0.9rem; max-width: 780px; }
+    .pill {
+      display: inline-block;
+      font-size: 0.78rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--accent);
+    }
+    button {
+      background: var(--card-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      padding: 8px 12px;
+      border-radius: 8px;
+      font-size: 0.88rem;
+      font-weight: 600;
+      font-family: inherit;
+      cursor: pointer;
+    }
+    button:hover { border-color: var(--accent); }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    .btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+    .btn-primary:hover { background: var(--accent-hover); }
+    .header-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+
+    /* Index Switcher */
+    .switcher { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; align-items: center; }
+    .switcher button { padding: 9px 16px; font-size: 0.92rem; font-weight: 700; }
+    .switcher button.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+    .switcher select {
+      background: var(--card-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      padding: 8px 12px;
+      border-radius: 8px;
+      font-size: 0.88rem;
+      font-weight: 600;
+      font-family: inherit;
+      cursor: pointer;
+    }
+    .switcher select:hover { border-color: var(--accent); }
+    .switcher .meta { margin-left: auto; font-size: 0.8rem; color: var(--muted); }
+    .replay-banner {
+      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px;
+      padding: 11px 16px; border-radius: 12px; margin-bottom: 14px;
+      background: rgba(255, 106, 0, 0.12); border: 1px solid rgba(255, 106, 0, 0.45);
+      font-size: 0.86rem;
+    }
+    .replay-banner[hidden] { display: none; }
+    .replay-banner strong { color: var(--accent); }
+    .actual-strip {
+      display: flex; flex-wrap: wrap; gap: 14px; align-items: center;
+      padding: 10px 14px; border-radius: 10px;
+      background: rgba(255, 255, 255, 0.04); border: 1px dashed var(--border);
+      font-size: 0.84rem;
+    }
+    body.light .actual-strip { background: rgba(15, 23, 42, 0.04); }
+    .bt-summary { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 14px; }
+    .bt-kpi {
+      background: var(--card-2); border: 1px solid var(--border); border-radius: 10px;
+      padding: 8px 12px; min-width: 145px;
+    }
+    .bt-kpi .bk-lbl { font-size: 0.68rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); font-weight: 700; }
+    .bt-kpi .bk-val { font-size: 1.08rem; font-weight: 800; font-variant-numeric: tabular-nums; margin-top: 2px; }
+    tbody tr.clickable { cursor: pointer; }
+    tbody tr.selected-date td { background: rgba(255, 106, 0, 0.12); }
+
+    /* One-Line Action Call */
+    .quick-call {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 16px 20px;
+      border-radius: 14px;
+      margin-bottom: 16px;
+      border: 2px solid var(--border);
+      background: var(--card);
+    }
+    .quick-call.buy-pe { border-color: rgba(239, 68, 68, 0.85); background: linear-gradient(135deg, rgba(239, 68, 68, 0.22), var(--card) 70%); }
+    .quick-call.buy-ce { border-color: rgba(16, 185, 129, 0.85); background: linear-gradient(135deg, rgba(16, 185, 129, 0.22), var(--card) 70%); }
+    .quick-call.wait { border-color: rgba(245, 158, 11, 0.75); background: linear-gradient(135deg, rgba(245, 158, 11, 0.16), var(--card) 70%); }
+    .quick-call.avoid { border-color: rgba(148, 163, 184, 0.45); background: var(--card); }
+    .qc-line {
+      font-size: 1.25rem;
+      font-weight: 900;
+      letter-spacing: -0.01em;
+      font-variant-numeric: tabular-nums;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+    .qc-pill {
+      display: inline-block;
+      padding: 3px 10px;
+      border-radius: 8px;
+      font-size: 0.9rem;
+      font-weight: 900;
+      letter-spacing: 0.03em;
+    }
+    .qc-pill.pe { background: #ef4444; color: #fff; }
+    .qc-pill.ce { background: #10b981; color: #fff; }
+    .qc-pill.wait { background: #f59e0b; color: #0f172a; }
+    .qc-pill.avoid { background: #475569; color: #fff; }
+    .qc-meta { font-size: 0.86rem; font-weight: 600; color: var(--muted); }
+    .qc-right { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    .auto-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 10px;
+      border-radius: 999px;
+      font-size: 0.76rem;
+      font-weight: 700;
+      background: var(--card-2);
+      border: 1px solid var(--border);
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+    }
+    .auto-badge.live { border-color: rgba(34, 197, 94, 0.55); color: var(--ok); }
+    .auto-badge .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
+    .auto-badge.live .dot { background: var(--ok); box-shadow: 0 0 6px var(--ok); }
+    body.simple-mode #details-wrap { display: none; }
+
+    /* Regime Context Banner */
+    .regime-banner {
+      display: grid;
+      grid-template-columns: auto repeat(5, minmax(120px, 1fr));
+      gap: 12px;
+      align-items: center;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 14px 18px;
+      margin-bottom: 18px;
+    }
+    .regime-banner.bear { border-color: rgba(239, 68, 68, 0.5); background: linear-gradient(135deg, rgba(239, 68, 68, 0.1), var(--card) 55%); }
+    .regime-banner.bull { border-color: rgba(16, 185, 129, 0.5); background: linear-gradient(135deg, rgba(16, 185, 129, 0.1), var(--card) 55%); }
+    .regime-banner.neutral { border-color: rgba(245, 158, 11, 0.5); background: linear-gradient(135deg, rgba(245, 158, 11, 0.09), var(--card) 55%); }
+    @media (max-width: 980px) { .regime-banner { grid-template-columns: repeat(2, minmax(0, 1fr)); } .regime-main { grid-column: 1 / -1; } }
+    .regime-main { display: flex; flex-direction: column; gap: 4px; padding-right: 12px; border-right: 1px solid var(--border); }
+    @media (max-width: 980px) { .regime-main { border-right: 0; border-bottom: 1px solid var(--border); padding-right: 0; padding-bottom: 10px; } }
+    .regime-pill {
+      display: inline-flex; align-items: center; gap: 8px;
+      padding: 6px 12px; border-radius: 999px; font-weight: 900; font-size: 0.96rem; width: fit-content;
+    }
+    .regime-pill.bear { background: rgba(239, 68, 68, 0.18); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.55); }
+    .regime-pill.bull { background: rgba(16, 185, 129, 0.18); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.55); }
+    .regime-pill.neutral { background: rgba(245, 158, 11, 0.16); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.5); }
+    body.light .regime-pill.bear { color: #b91c1c; }
+    body.light .regime-pill.bull { color: #047857; }
+    body.light .regime-pill.neutral { color: #b45309; }
+    .r-stat .r-lbl { font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); font-weight: 700; }
+    .r-stat .r-val { font-size: 1.08rem; font-weight: 800; font-variant-numeric: tabular-nums; margin-top: 2px; }
+    .r-stat .r-sub { font-size: 0.74rem; color: var(--muted); }
+
+    /* Hero #1 Top Strike Pick */
+    .hero-grid { display: grid; grid-template-columns: 1fr; gap: 16px; margin-bottom: 20px; }
+    .hero-grid.dual { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    @media (max-width: 980px) { .hero-grid.dual { grid-template-columns: 1fr; } }
+    .hero {
+      background: linear-gradient(135deg, rgba(255, 106, 0, 0.13), var(--card) 50%);
+      border: 1px solid rgba(255, 106, 0, 0.55);
+      border-radius: 16px;
+      padding: 20px 22px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+    .hero.pe { border-color: rgba(239, 68, 68, 0.6); background: linear-gradient(135deg, rgba(239, 68, 68, 0.14), var(--card) 52%); }
+    .hero.ce { border-color: rgba(16, 185, 129, 0.6); background: linear-gradient(135deg, rgba(16, 185, 129, 0.14), var(--card) 52%); }
+    .hero-top { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; }
+    .hero-eyebrow { font-size: 0.76rem; font-weight: 800; text-transform: uppercase; letter-spacing: 0.08em; color: var(--accent); }
+    .hero-title { font-size: 1.65rem; font-weight: 900; letter-spacing: -0.01em; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .hero-sym { font-size: 0.82rem; color: var(--muted); font-weight: 600; }
+    .hero-score-box { text-align: right; }
+    .hero-score { font-size: 2.1rem; font-weight: 900; line-height: 1; font-variant-numeric: tabular-nums; }
+    .hero-score span { font-size: 0.95rem; color: var(--muted); font-weight: 700; }
+    .hero-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; }
+    .hmetric {
+      background: var(--card-2);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+    }
+    .hmetric .hm-lbl { font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); font-weight: 700; }
+    .hmetric .hm-val { font-size: 1.15rem; font-weight: 800; font-variant-numeric: tabular-nums; margin-top: 2px; }
+    .hmetric .hm-sub { font-size: 0.74rem; color: var(--muted); margin-top: 2px; }
+    .pillars { display: flex; flex-wrap: wrap; gap: 8px; }
+    .ppill {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 5px 10px; border-radius: 999px; font-size: 0.78rem; font-weight: 700;
+      background: var(--card-2); border: 1px solid var(--border); font-variant-numeric: tabular-nums;
+    }
+    .ppill.hi { border-color: rgba(34, 197, 94, 0.5); color: var(--ok); }
+    .ppill.mid { border-color: rgba(245, 158, 11, 0.5); color: var(--warn); }
+    .ppill.lo { border-color: rgba(248, 113, 113, 0.5); color: var(--bad); }
+
+    /* Tables */
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 18px 20px;
+      margin-bottom: 18px;
+    }
+    .card.aligned-pe { border-color: rgba(239, 68, 68, 0.45); }
+    .card.aligned-ce { border-color: rgba(16, 185, 129, 0.45); }
+    .side-tag {
+      font-size: 0.74rem; font-weight: 800; padding: 3px 9px; border-radius: 999px;
+      text-transform: uppercase; letter-spacing: 0.05em;
+    }
+    .side-tag.pe { background: rgba(239, 68, 68, 0.16); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.45); }
+    .side-tag.ce { background: rgba(16, 185, 129, 0.16); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.45); }
+    body.light .side-tag.pe { color: #b91c1c; }
+    body.light .side-tag.ce { color: #047857; }
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.85rem; white-space: nowrap; }
+    th, td { padding: 10px 10px; text-align: left; border-bottom: 1px solid var(--border); vertical-align: middle; }
+    th { color: var(--muted); font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.05em; }
+    td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+    tbody tr:hover { background: rgba(255, 255, 255, 0.03); }
+    body.light tbody tr:hover { background: rgba(15, 23, 42, 0.04); }
+    tbody tr.top-row td { background: rgba(255, 106, 0, 0.07); }
+    .rank-chip {
+      display: inline-block; padding: 1px 6px; border-radius: 6px; font-size: 0.72rem; font-weight: 800;
+      margin-right: 6px; background: var(--card-2); border: 1px solid var(--border); color: var(--muted);
+    }
+    .rank-chip.r1 { background: rgba(255, 106, 0, 0.2); border-color: var(--accent); color: var(--accent); }
+    .m-badge {
+      display: inline-block; padding: 2px 8px; border-radius: 6px; font-size: 0.74rem; font-weight: 800;
+      background: var(--card-2); border: 1px solid var(--border);
+    }
+    .m-badge.itm { border-color: rgba(34, 197, 94, 0.45); color: var(--ok); }
+    .m-badge.atm { border-color: rgba(255, 106, 0, 0.55); color: var(--accent); }
+    .m-badge.otm { color: var(--muted); }
+    .verdict { display: inline-block; padding: 3px 9px; border-radius: 999px; font-size: 0.74rem; font-weight: 800; }
+    .verdict.prime { background: rgba(16, 185, 129, 0.18); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.55); }
+    .verdict.watch { background: rgba(245, 158, 11, 0.16); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.5); }
+    .verdict.trap { background: rgba(239, 68, 68, 0.15); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.45); }
+    body.light .verdict.prime { color: #047857; }
+    body.light .verdict.watch { color: #b45309; }
+    body.light .verdict.trap { color: #b91c1c; }
+    .edge-bar { width: 88px; height: 6px; border-radius: 999px; background: var(--card-2); overflow: hidden; margin-top: 4px; display: inline-block; vertical-align: middle; }
+    .edge-fill { height: 100%; border-radius: 999px; }
+    .edge-fill.prime { background: var(--ok); }
+    .edge-fill.watch { background: var(--warn); }
+    .edge-fill.trap { background: var(--bad); }
+    .subcell { display: block; font-size: 0.74rem; color: var(--muted); font-weight: 500; margin-top: 2px; }
+    .pos { color: var(--ok); font-weight: 700; }
+    .neg { color: var(--bad); font-weight: 700; }
+    .warn { color: var(--warn); font-weight: 700; }
+    .muted { color: var(--muted); }
+    .note { font-size: 0.8rem; color: var(--muted); margin-top: 10px; line-height: 1.55; }
+    .err { color: var(--bad); font-size: 0.9rem; margin-bottom: 14px; padding: 10px 14px; border-radius: 10px; border: 1px solid rgba(248, 113, 113, 0.45); background: rgba(239, 68, 68, 0.08); }
+    .empty { text-align: center; color: var(--muted); padding: 28px 0; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <nav class="topnav">
+      <a href="./">📓 Bias Log</a>
+      <a href="./watch.html">📡 Live Watch</a>
+      <a href="./nifty.html">📈 Nifty Ticker</a>
+      <a href="./banknifty.html">📈 Bank Nifty Ticker</a>
+      <a href="./sensex.html">📈 Sensex Ticker</a>
+      <a href="./performance.html">📊 Signal Performance</a>
+      <a href="./simulator.html">⏪ Replay Simulator</a>
+      <a href="./predictor.html">🔮 Next-Day Predictor</a>
+      <a href="./options-predictor.html" class="active">🎯 Options Predictor</a>
+    </nav>
+
+    <header>
+      <div>
+        <span class="pill">4-Pillar Strike Edge &amp; Order-Flow Engine</span>
+        <h1>Options Strike Edge Predictor</h1>
+        <p class="sub">Ranks the 5 nearest PE and 5 nearest CE strikes around ATM on option-chart PDH/PDL structure, strike writer trap &amp; panic breakeven, live order-book spread &amp; Vol/OI flow, and historical 4-Edge responsiveness.</p>
+      </div>
+      <div class="header-actions">
+        <button id="simple-toggle" type="button" title="Toggle between the one-line call and full tables">⚡ Simple View</button>
+        <button id="auto-toggle" type="button" title="Auto-refresh every 1 minute during market hours (09:15–15:30 IST)">⏱️ Auto 1m: ON</button>
+        <button id="refresh" class="btn-primary" type="button">🔄 Refresh Strike Edge</button>
+        <button id="theme" type="button">🌓 Light</button>
+      </div>
+    </header>
+
+    <div class="switcher" id="switcher">
+      <button type="button" data-index="NIFTY" class="active">NIFTY 50</button>
+      <button type="button" data-index="BANKNIFTY">BANK NIFTY</button>
+      <button type="button" data-index="SENSEX">SENSEX</button>
+      <select id="date-select" title="Test the Strike Edge Predictor on a past trading day">
+        <option value="live">🟢 Live / Next Session</option>
+      </select>
+      <button id="back-live" type="button" hidden>↩ Back to Live</button>
+      <span class="meta" id="updated-at"></span>
+    </div>
+
+    <div class="err" id="error" hidden></div>
+    <div class="replay-banner" id="replay-banner" hidden></div>
+
+    <section class="quick-call" id="quick-call">
+      <div class="qc-line">Loading strike call…</div>
+      <div class="qc-right">
+        <span class="auto-badge" id="auto-status"><span class="dot"></span>Checking market hours…</span>
+      </div>
+    </section>
+
+    <div id="details-wrap">
+    <section class="regime-banner" id="regime-banner">
+      <div class="empty" style="grid-column:1/-1;padding:12px 0">Loading regime context…</div>
+    </section>
+
+    <section class="hero-grid" id="hero-grid">
+      <div class="hero"><div class="empty">Loading #1 Prime Strike Pick…</div></div>
+    </section>
+
+    <section class="card" id="puts-card">
+      <h2>
+        <span>PUTS — PE Candidate Strikes</span>
+        <span id="puts-tag"></span>
+      </h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Strike</th>
+              <th>Type (ITM/ATM/OTM)</th>
+              <th class="num">LTP</th>
+              <th>Option PDH / PDL</th>
+              <th>OI &amp; Writer Status</th>
+              <th>Depth B/S &amp; Spread</th>
+              <th class="num">4-Edge Avg Payoff</th>
+              <th>Verdict &amp; Edge %</th>
+            </tr>
+          </thead>
+          <tbody id="puts-body"><tr><td colspan="8" class="empty">Loading PE strikes…</td></tr></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="card" id="calls-card">
+      <h2>
+        <span>CALLS — CE Candidate Strikes</span>
+        <span id="calls-tag"></span>
+      </h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Strike</th>
+              <th>Type (ITM/ATM/OTM)</th>
+              <th class="num">LTP</th>
+              <th>Option PDH / PDL</th>
+              <th>OI &amp; Writer Status</th>
+              <th>Depth B/S &amp; Spread</th>
+              <th class="num">4-Edge Avg Payoff</th>
+              <th>Verdict &amp; Edge %</th>
+            </tr>
+          </thead>
+          <tbody id="calls-body"><tr><td colspan="8" class="empty">Loading CE strikes…</td></tr></tbody>
+        </table>
+      </div>
+      <p class="note">
+        <strong>4-Pillar Score (0–100):</strong>
+        Pillar 1 — Option Chart PDH/PDL (0–30: Above PDH 30 · ≥90% PDH 22 · Inside 14 · Below PDL 5) ·
+        Pillar 2 — Writer Trap &amp; OI Unwinding (0–30: OI Δ ≤ −3% &amp; LTP ≥ Open 30 · Balanced 18 · Heavy Writing ≥ +10% 8) ·
+        Pillar 3 — Order-Book Spread &amp; Vol/OI Surge (0–20: Spread ≤ 1.0% +10 / ≤ 1.8% +5; Depth B/S ≥ 1.25 or Vol/OI ≥ 1.2 +10 / Depth ≥ 0.95 +5) ·
+        Pillar 4 — 4-Edge Responsiveness &amp; Time-Window Fit (0–20: Morning favors ATM 19 / 1-Step ITM 17; Afternoon ≥12:30 IST &amp; Expiry favors 1-Step ITM 20 / ATM 14).
+        Option PDH/PDL come from Kite daily candles cached per IST date in SQLite <code>option_daily_levels</code> (falling back to quote OHLC).
+      </p>
+    </section>
+
+    <section class="card" id="backtest-card">
+      <h2>
+        <span>60-Day Walk-Forward Strike Edge Verification (NSE / BSE Bhavcopy)</span>
+        <button id="run-backtest" type="button">🔄 Reload 60-Day Backtest</button>
+      </h2>
+      <div class="bt-summary" id="bt-summary"></div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Session Date</th>
+              <th>15D Regime</th>
+              <th class="num">Index Move</th>
+              <th>#1 Strike Pick</th>
+              <th class="num">Edge Score</th>
+              <th>Breakout / SL</th>
+              <th>Actual Option O / H / L / C</th>
+              <th class="num">Peak / Close P&amp;L</th>
+              <th>Result</th>
+            </tr>
+          </thead>
+          <tbody id="bt-body"><tr><td colspan="9" class="empty">Loading 60-day Bhavcopy backtest…</td></tr></tbody>
+        </table>
+      </div>
+      <p class="note">
+        Click any row above (or pick a date in the top dropdown) to inspect all 5 PE + 5 CE strikes as scored before that session opened.
+        Zero lookahead: each day's pick uses only the prior day's walk-forward 15-Day Predictor regime and prior day's NSE/BSE F&amp;O UDiFF Bhavcopy (option OHLC, OI Δ%, Vol/OI; L2 spread/depth are not archived and default to neutral).
+        A trade triggers only when day <code>T</code>'s option high reaches <code>Option PDH + 1</code> (entry at <code>max(Breakout, Open)</code>); <strong>✅ WIN</strong> = closed green or hit ≥ +20% peak scalp; <strong>⏸️ No Trigger</strong> = option never broke PDH (filter skipped).
+      </p>
+    </section>
+    </div>
+  </div>
+
+  <script>
+    const THEME_KEY = "obl-options-predictor-theme";
+    const SIMPLE_KEY = "obl-options-predictor-simple";
+    const AUTO_KEY = "obl-options-predictor-auto";
+    const AUTO_REFRESH_SEC = 60;
+    const $ = (id) => document.getElementById(id);
+    const params = new URLSearchParams(window.location.search);
+    const VALID = ["NIFTY", "BANKNIFTY", "SENSEX"];
+    let activeIndex = VALID.includes((params.get("index") || "").toUpperCase())
+      ? params.get("index").toUpperCase()
+      : "NIFTY";
+    let activeDate = /^\d{4}-\d{2}-\d{2}$/.test(params.get("date") || "") ? params.get("date") : "live";
+    let data = null;
+    let backtestData = null;
+    let inFlight = false;
+    let autoEnabled = localStorage.getItem(AUTO_KEY) !== "off";
+    let countdownSec = AUTO_REFRESH_SEC;
+    let lastLoadedAt = 0;
+
+    function isMarketHoursIst(now = new Date()) {
+      const parts = Object.fromEntries(new Intl.DateTimeFormat("en-GB", {
+        timeZone: "Asia/Kolkata",
+        weekday: "short",
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: false,
+      }).formatToParts(now).map((p) => [p.type, p.value]));
+      if (parts.weekday === "Sat" || parts.weekday === "Sun") return false;
+      const mins = Number(parts.hour) * 60 + Number(parts.minute);
+      return mins >= 9 * 60 + 15 && mins <= 15 * 60 + 30;
+    }
+
+    function updateAutoStatus() {
+      const badge = $("auto-status");
+      const btn = $("auto-toggle");
+      if (btn) btn.textContent = autoEnabled ? "⏱️ Auto 1m: ON" : "⏱️ Auto 1m: OFF";
+      if (!badge) return;
+      if (activeDate !== "live") {
+        badge.className = "auto-badge";
+        badge.innerHTML = `<span class="dot"></span>Replay mode · auto-refresh paused`;
+        return;
+      }
+      if (!autoEnabled) {
+        badge.className = "auto-badge";
+        badge.innerHTML = `<span class="dot"></span>Auto-refresh paused`;
+        return;
+      }
+      if (isMarketHoursIst()) {
+        badge.className = "auto-badge live";
+        badge.innerHTML = `<span class="dot"></span>Live 1m refresh · next in ${countdownSec}s`;
+      } else {
+        badge.className = "auto-badge";
+        badge.innerHTML = `<span class="dot"></span>Market closed · auto-refresh Mon–Fri 09:15–15:30 IST`;
+      }
+    }
+
+    function isCleanPick(s) {
+      return Boolean(s && s.strikeEdgeScore >= 55 && !String(s.writerStatus || "").includes("Heavy Writing"));
+    }
+
+    function renderQuickCall() {
+      const el = $("quick-call");
+      const picks = data?.topPicks || [];
+      const marketOpen = isMarketHoursIst() && activeDate === "live";
+      let cls = "avoid";
+      let lineHtml = `<span class="qc-pill avoid">⛔ NO TRADE</span><span>No clean strike setup right now</span>`;
+
+      if (data.alignedSide === "BOTH" && picks.length >= 2) {
+        const [pe, ce] = picks;
+        const peLive = isCleanPick(pe) && pe.ltp >= pe.optionBreakoutPrice;
+        const ceLive = isCleanPick(ce) && ce.ltp >= ce.optionBreakoutPrice;
+        if (peLive && !ceLive) {
+          cls = "buy-pe";
+          lineHtml = `<span class="qc-pill pe">🔴 BUY PE</span><span>${escapeHtml(pe.displayName)}</span><span class="qc-meta">@ ${fmtRs(pe.ltp, 1)} · SL ${fmtRs(pe.optionStopLossPrice, 1)} · Target ${fmtRs(pe.ltp * 1.25, 1)}+</span>`;
+        } else if (ceLive && !peLive) {
+          cls = "buy-ce";
+          lineHtml = `<span class="qc-pill ce">🟢 BUY CE</span><span>${escapeHtml(ce.displayName)}</span><span class="qc-meta">@ ${fmtRs(ce.ltp, 1)} · SL ${fmtRs(ce.optionStopLossPrice, 1)} · Target ${fmtRs(ce.ltp * 1.25, 1)}+</span>`;
+        } else {
+          cls = "wait";
+          lineHtml = `<span class="qc-pill wait">🟡 WAIT</span><span>BUY PE: ${escapeHtml(pe.displayName)} &gt; ${fmtRs(pe.optionBreakoutPrice, 1)}</span><span class="qc-meta">|</span><span>BUY CE: ${escapeHtml(ce.displayName)} &gt; ${fmtRs(ce.optionBreakoutPrice, 1)}</span>`;
+        }
+      } else if (picks[0]) {
+        const s = picks[0];
+        const isPe = s.side === "PE";
+        const actionWord = isPe ? "BUY PE" : "BUY CE";
+        const icon = isPe ? "🔴" : "🟢";
+        if (!isCleanPick(s)) {
+          cls = "avoid";
+          lineHtml = `<span class="qc-pill avoid">⛔ NO TRADE</span><span>Skip ${escapeHtml(s.displayName)}</span><span class="qc-meta">(${escapeHtml(s.badge)} · ${escapeHtml(s.writerStatus)} · Score ${s.strikeEdgeScore}/100)</span>`;
+        } else if (s.ltp >= s.optionBreakoutPrice) {
+          cls = isPe ? "buy-pe" : "buy-ce";
+          lineHtml = `<span class="qc-pill ${isPe ? "pe" : "ce"}">${icon} ${actionWord}</span><span>${escapeHtml(s.displayName)}</span><span class="qc-meta">@ ${fmtRs(s.ltp, 1)} · SL ${fmtRs(s.optionStopLossPrice, 1)} · Book/Trail ${fmtRs(s.ltp * 1.25, 1)}+</span>`;
+        } else {
+          cls = "wait";
+          const prefix = marketOpen ? "WAIT" : "NEXT SESSION";
+          lineHtml = `<span class="qc-pill wait">⏳ ${prefix}</span><span>${actionWord}: ${escapeHtml(s.displayName)}</span><span class="qc-meta">only above <strong>${fmtRs(s.optionBreakoutPrice, 1)}</strong> (Now ${fmtRs(s.ltp, 1)} · SL ${fmtRs(s.optionStopLossPrice, 1)})</span>`;
+        }
+      }
+
+      el.className = `quick-call ${cls}`;
+      el.innerHTML = `<div class="qc-line">${lineHtml}</div><div class="qc-right"><span class="auto-badge" id="auto-status"></span></div>`;
+      updateAutoStatus();
+    }
+
+    const shortDate = (iso) => new Date(`${iso}T00:00:00Z`).toLocaleDateString("en-US", { timeZone: "UTC", weekday: "short", month: "short", day: "numeric" });
+
+    const escapeHtml = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+    const fmt = (n, d = 2) => (n === null || n === undefined || !Number.isFinite(Number(n))
+      ? "—"
+      : Number(n).toLocaleString("en-IN", { minimumFractionDigits: d, maximumFractionDigits: d }));
+    const fmtRs = (n, d = 1) => (n === null || n === undefined || !Number.isFinite(Number(n)) ? "—" : `₹${fmt(n, d)}`);
+    const signed = (n, d = 1) => (n === null || n === undefined || !Number.isFinite(Number(n))
+      ? "—"
+      : `${Number(n) > 0 ? "+" : ""}${fmt(n, d)}`);
+    const fmtOi = (n) => {
+      const v = Number(n) || 0;
+      if (v >= 1e7) return `${(v / 1e7).toFixed(2)} Cr`;
+      if (v >= 1e5) return `${(v / 1e5).toFixed(2)} L`;
+      if (v >= 1e3) return `${(v / 1e3).toFixed(1)} K`;
+      return String(v);
+    };
+    const pillClass = (pts, max) => (pts / max >= 0.72 ? "hi" : pts / max >= 0.45 ? "mid" : "lo");
+    const moneynessCls = (shortType) => (shortType === "ITM" ? "itm" : shortType === "ATM" ? "atm" : "otm");
+
+    function renderRegimeBanner() {
+      const r = data.regime;
+      const banner = $("regime-banner");
+      banner.className = `regime-banner ${r.tone}`;
+      banner.innerHTML = `
+        <div class="regime-main">
+          <div class="r-lbl" style="font-size:0.7rem;text-transform:uppercase;letter-spacing:0.06em;color:var(--muted);font-weight:700">15-Day Predictor Regime · ${escapeHtml(data.nextSessionLabel || "")}</div>
+          <div class="regime-pill ${r.tone}">${escapeHtml(r.biasLabel)} · Score ${r.score > 0 ? "+" : ""}${r.score}</div>
+          <div class="r-sub" style="font-size:0.76rem;color:var(--muted)">${escapeHtml(r.action)}</div>
+        </div>
+        <div class="r-stat">
+          <div class="r-lbl">${escapeHtml(data.label)} Spot</div>
+          <div class="r-val">${fmt(data.spot)}</div>
+          <div class="r-sub">ATM ${fmt(data.atm, 0)} · Step ${data.strikeStep}</div>
+        </div>
+        <div class="r-stat">
+          <div class="r-lbl">Index PDH / PDL</div>
+          <div class="r-val"><span class="pos">${fmt(r.pdh, 1)}</span> / <span class="neg">${fmt(r.pdl, 1)}</span></div>
+          <div class="r-sub">ATR-15: ${fmt(r.atr15, 0)} pts</div>
+        </div>
+        <div class="r-stat">
+          <div class="r-lbl">India VIX</div>
+          <div class="r-val">${data.vix !== null ? fmt(data.vix) : "—"}</div>
+          <div class="r-sub">${data.vix !== null && data.vix >= 16 ? "Elevated IV" : "Normal IV"}</div>
+        </div>
+        <div class="r-stat">
+          <div class="r-lbl">Active Expiry</div>
+          <div class="r-val">${escapeHtml(data.expiry)}</div>
+          <div class="r-sub">${data.isExpiryDay ? "⚠️ Expiry Day" : `${escapeHtml(data.exchange)} Weekly/Near`}</div>
+        </div>
+        <div class="r-stat">
+          <div class="r-lbl">Time-Window Fit</div>
+          <div class="r-val" style="font-size:0.9rem">${data.lateOrExpiry ? "1-Step ITM" : "ATM"}</div>
+          <div class="r-sub">${escapeHtml(data.timeWindowLabel)}</div>
+        </div>
+      `;
+    }
+
+    function heroCardHtml(s, label) {
+      if (!s) return `<div class="hero"><div class="empty">No candidate strike available.</div></div>`;
+      const p = s.pillars;
+      const sideCls = s.side === "PE" ? "pe" : "ce";
+      const payoffStr = s.avgPayoffPerSignal !== null
+        ? `${signed(s.avgPayoffPerSignal, 1)} pts`
+        : "No history yet";
+      const payoffSub = s.payoffSamples
+        ? `${s.payoffSamples} ${s.payoffSource === "bias_signals" ? "closed signals" : "4-Edge triggers"} · ${s.payoffWinRatePct}% win`
+        : "Awaiting 4-Edge trigger history";
+      return `
+        <div class="hero ${sideCls}">
+          <div class="hero-top">
+            <div>
+              <div class="hero-eyebrow">${escapeHtml(label)}</div>
+              <div class="hero-title">
+                <span>${escapeHtml(s.displayName)}</span>
+                <span class="verdict ${s.badgeTone}">${escapeHtml(s.badge)}</span>
+                <span class="m-badge ${moneynessCls(s.shortType)}">${escapeHtml(s.moneyness)}</span>
+              </div>
+              <div class="hero-sym">${escapeHtml(s.tradingsymbol)} · Expiry ${escapeHtml(s.expiry)} · ${escapeHtml(s.chartStatus)}</div>
+            </div>
+            <div class="hero-score-box">
+              <div class="hero-score ${s.badgeTone === "prime" ? "pos" : s.badgeTone === "watch" ? "warn" : "neg"}">${s.strikeEdgeScore}<span>/100</span></div>
+              <div class="hero-sym">Strike Edge Score</div>
+            </div>
+          </div>
+
+          <div class="hero-metrics">
+            <div class="hmetric">
+              <div class="hm-lbl">Current LTP</div>
+              <div class="hm-val">${fmtRs(s.ltp, 2)}</div>
+              <div class="hm-sub ${s.changePct >= 0 ? "pos" : "neg"}">${signed(s.changePct, 2)}% vs prev close · O ${fmt(s.open, 1)}</div>
+            </div>
+            <div class="hmetric">
+              <div class="hm-lbl">Option Breakout (&gt; Option PDH)</div>
+              <div class="hm-val pos">&gt; ${fmtRs(s.optionBreakoutPrice, 1)}</div>
+              <div class="hm-sub">Option PDH ${fmtRs(s.optionPdh, 1)}${s.optionPrevDate ? ` (${escapeHtml(s.optionPrevDate)})` : ""}</div>
+            </div>
+            <div class="hmetric">
+              <div class="hm-lbl">Option Stop-Loss (&lt; Option PDL)</div>
+              <div class="hm-val neg">&lt; ${fmtRs(s.optionStopLossPrice, 1)}</div>
+              <div class="hm-sub">Option PDL ${fmtRs(s.optionPdl, 1)} · 22% floor ${fmtRs(s.ltp * 0.78, 1)}</div>
+            </div>
+            <div class="hmetric">
+              <div class="hm-lbl">Writer Trap Status</div>
+              <div class="hm-val" style="font-size:1rem">${escapeHtml(s.writerStatus)}</div>
+              <div class="hm-sub">OI ${fmtOi(s.oi)} (${signed(s.oiDeltaPct, 1)}%) · B/E ${fmt(s.writerBreakeven, 0)} → Panic ${fmtRs(s.panicOptionPrice, 1)}</div>
+            </div>
+            <div class="hmetric">
+              <div class="hm-lbl">4-Edge Avg Payoff (${escapeHtml(s.moneyness)})</div>
+              <div class="hm-val ${s.avgPayoffPerSignal > 0 ? "pos" : s.avgPayoffPerSignal < 0 ? "neg" : ""}">${payoffStr}</div>
+              <div class="hm-sub">${escapeHtml(payoffSub)}</div>
+            </div>
+          </div>
+
+          <div class="pillars">
+            <span class="ppill ${pillClass(p.chart, 30)}">P1 Chart PDH/PDL: ${p.chart}/30</span>
+            <span class="ppill ${pillClass(p.writerTrap, 30)}">P2 Writer Trap: ${p.writerTrap}/30</span>
+            <span class="ppill ${pillClass(p.orderFlow, 20)}">P3 Order Flow: ${p.orderFlow}/20 (Spr ${p.spreadPts} · Flow ${p.flowPts})</span>
+            <span class="ppill ${pillClass(p.responsiveness, 20)}">P4 4-Edge &amp; Time Fit: ${p.responsiveness}/20</span>
+          </div>
+          ${actualStripHtml(s.actual)}
+        </div>
+      `;
+    }
+
+    function actualStripHtml(a) {
+      if (!a || !a.available) return "";
+      const outcomeCls = a.outcome === "WIN" ? "pos" : a.outcome === "LOSS" ? "neg" : "warn";
+      const pnlPart = a.triggered
+        ? `<span>Entry <strong>${fmtRs(a.entryPrice, 1)}</strong></span>
+           <span>Peak <strong class="${a.peakGainPts >= 0 ? "pos" : "neg"}">${signed(a.peakGainPts, 1)} pts (${signed(a.peakGainPct, 1)}%)</strong></span>
+           <span>Close P&amp;L <strong class="${a.closePnlPts >= 0 ? "pos" : "neg"}">${signed(a.closePnlPts, 1)} pts (${signed(a.closePnlPct, 1)}%)</strong></span>`
+        : `<span>Breakout never triggered (Day High ${fmtRs(a.nextHigh, 1)}) · Open→Close <strong class="${a.openToClosePts >= 0 ? "pos" : "neg"}">${signed(a.openToClosePts, 1)} pts</strong>${a.savedByFilter ? " · <em>filter avoided loss</em>" : ""}</span>`;
+      return `<div class="actual-strip">
+        <strong class="${outcomeCls}">Actual Day Result: ${escapeHtml(a.outcomeLabel)}</strong>
+        <span>O ${fmt(a.nextOpen, 1)} · H <strong class="pos">${fmt(a.nextHigh, 1)}</strong> · L <strong class="neg">${fmt(a.nextLow, 1)}</strong> · C <strong>${fmt(a.nextClose, 1)}</strong></span>
+        ${pnlPart}
+      </div>`;
+    }
+
+    function renderHero() {
+      const grid = $("hero-grid");
+      const picks = data.topPicks || [];
+      if (data.alignedSide === "BOTH" && picks.length >= 2) {
+        grid.className = "hero-grid dual";
+        grid.innerHTML = heroCardHtml(picks[0], "🏆 #1 Prime PE Strike (Neutral Regime — Breakdown Side)")
+          + heroCardHtml(picks[1], "🏆 #1 Prime CE Strike (Neutral Regime — Breakout Side)");
+      } else {
+        grid.className = "hero-grid";
+        const label = data.alignedSide === "PE"
+          ? "🏆 #1 Prime Strike Pick — Aligned with BEARISH · PE 🔴 Regime"
+          : data.alignedSide === "CE"
+            ? "🏆 #1 Prime Strike Pick — Aligned with BULLISH · CE 🟢 Regime"
+            : "🏆 #1 Prime Strike Pick";
+        grid.innerHTML = heroCardHtml(picks[0], label);
+      }
+    }
+
+    function strikeRowHtml(s) {
+      const p = s.pillars;
+      const tip = `P1 Chart ${p.chart}/30 · P2 Writer ${p.writerTrap}/30 · P3 Flow ${p.orderFlow}/20 · P4 Fit ${p.responsiveness}/20`;
+      const payoff = s.avgPayoffPerSignal !== null
+        ? `<span class="${s.avgPayoffPerSignal > 0 ? "pos" : s.avgPayoffPerSignal < 0 ? "neg" : ""}">${signed(s.avgPayoffPerSignal, 1)} pts</span><span class="subcell">${s.payoffSamples} ${s.payoffSource === "bias_signals" ? "signals" : "triggers"} · ${s.payoffWinRatePct}% W</span>`
+        : `<span class="muted">—</span><span class="subcell">no history</span>`;
+      const oiCls = s.oiDeltaPct <= -3 ? "pos" : s.oiDeltaPct >= 10 ? "neg" : "muted";
+      const spreadCls = s.spreadPct <= 1.0 ? "pos" : s.spreadPct <= 1.8 ? "warn" : "neg";
+      const depthCls = s.depthRatio >= 1.25 ? "pos" : s.depthRatio < 0.85 ? "neg" : "";
+
+      return `<tr class="${s.rank === 1 ? "top-row" : ""}">
+        <td>
+          <span class="rank-chip ${s.rank === 1 ? "r1" : ""}">#${s.rank}</span><strong>${fmt(s.strike, 0)} ${s.side}</strong>
+          <span class="subcell">${escapeHtml(s.tradingsymbol)}</span>
+        </td>
+        <td>
+          <span class="m-badge ${moneynessCls(s.shortType)}">${escapeHtml(s.moneyness)}</span>
+          <span class="subcell">${escapeHtml(s.shortType)}</span>
+        </td>
+        <td class="num">
+          <strong>${fmtRs(s.ltp, 2)}</strong>
+          <span class="subcell ${s.changePct >= 0 ? "pos" : "neg"}">${signed(s.changePct, 1)}% · O ${fmt(s.open, 1)}</span>
+        </td>
+        <td>
+          <strong>${fmtRs(s.optionPdh, 1)}</strong> / <span class="muted">${fmtRs(s.optionPdl, 1)}</span>
+          <span class="subcell">${escapeHtml(s.chartStatus)} · BO &gt;${fmt(s.optionBreakoutPrice, 1)} · SL ${fmt(s.optionStopLossPrice, 1)}</span>
+        </td>
+        <td>
+          <strong>${fmtOi(s.oi)}</strong> <span class="${oiCls}">(${signed(s.oiDeltaPct, 1)}%)</span>
+          <span class="subcell">${escapeHtml(s.writerStatus)} · B/E ${fmt(s.writerBreakeven, 0)}</span>
+        </td>
+        <td>
+          <span class="${depthCls}">B/S ${fmt(s.depthRatio, 2)}</span> · <span class="${spreadCls}">Spr ${fmt(s.spreadPct, 2)}%</span>
+          <span class="subcell">Vol/OI ${fmt(s.volToOi, 2)} · Vol ${fmtOi(s.volume)}</span>
+        </td>
+        <td class="num">${payoff}</td>
+        <td title="${escapeHtml(tip)}">
+          <span class="verdict ${s.badgeTone}">${escapeHtml(s.badge)}</span>
+          <span class="subcell">
+            <strong>${s.strikeEdgeScore}%</strong>
+            <span class="edge-bar"><span class="edge-fill ${s.badgeTone}" style="width:${s.strikeEdgeScore}%"></span></span>
+          </span>
+          ${s.actual?.available ? `<span class="subcell">${escapeHtml(s.actual.outcomeLabel)} · H ${fmt(s.actual.nextHigh, 1)} / C ${fmt(s.actual.nextClose, 1)}</span>` : ""}
+        </td>
+      </tr>`;
+    }
+
+    function renderTables() {
+      const putsCard = $("puts-card");
+      const callsCard = $("calls-card");
+      putsCard.className = `card ${data.alignedSide === "PE" ? "aligned-pe" : ""}`;
+      callsCard.className = `card ${data.alignedSide === "CE" ? "aligned-ce" : ""}`;
+      $("puts-tag").innerHTML = data.alignedSide === "PE"
+        ? `<span class="side-tag pe">Regime Aligned · Primary Side</span>`
+        : `<span class="side-tag pe">${data.puts.length} PE Strikes</span>`;
+      $("calls-tag").innerHTML = data.alignedSide === "CE"
+        ? `<span class="side-tag ce">Regime Aligned · Primary Side</span>`
+        : `<span class="side-tag ce">${data.calls.length} CE Strikes</span>`;
+
+      $("puts-body").innerHTML = data.puts.length
+        ? data.puts.map(strikeRowHtml).join("")
+        : `<tr><td colspan="8" class="empty">No PE strikes found.</td></tr>`;
+      $("calls-body").innerHTML = data.calls.length
+        ? data.calls.map(strikeRowHtml).join("")
+        : `<tr><td colspan="8" class="empty">No CE strikes found.</td></tr>`;
+
+      // Move the aligned side's table above the counter-trend table for faster reading.
+      if (data.alignedSide === "CE" && putsCard.nextElementSibling === callsCard) {
+        putsCard.parentNode.insertBefore(callsCard, putsCard);
+      } else if (data.alignedSide !== "CE" && callsCard.nextElementSibling === putsCard) {
+        callsCard.parentNode.insertBefore(putsCard, callsCard);
+      }
+    }
+
+    function syncDateSelect(dates = []) {
+      const sel = $("date-select");
+      const list = dates.length ? dates : (data?.availableDates || backtestData?.availableDates || []);
+      const opts = [`<option value="live">🟢 Live / Next Session</option>`]
+        .concat(list.map((d) => `<option value="${d}">⏪ ${escapeHtml(shortDate(d))} (${d})</option>`));
+      sel.innerHTML = opts.join("");
+      sel.value = list.includes(activeDate) ? activeDate : "live";
+      $("back-live").hidden = activeDate === "live";
+    }
+
+    function renderReplayBanner() {
+      const el = $("replay-banner");
+      if (!data?.replay?.isReplay) {
+        el.hidden = true;
+        return;
+      }
+      const r = data.replay;
+      el.hidden = false;
+      el.innerHTML = `
+        <div>
+          <strong>⏪ Historical Replay: ${escapeHtml(shortDate(r.targetDate))} (${escapeHtml(r.targetDate)})</strong>
+          · Scored using only <strong>${escapeHtml(shortDate(r.priorDate))}</strong> EOD data ·
+          Actual ${escapeHtml(data.label)} move: <strong class="${r.actualIndexMovePct >= 0 ? "pos" : "neg"}">${signed(r.actualIndexMovePts, 1)} pts (${signed(r.actualIndexMovePct, 2)}%)</strong>
+          <div class="subcell">${escapeHtml(r.note)}</div>
+        </div>
+      `;
+    }
+
+    function render() {
+      $("updated-at").textContent = data.generatedAt
+        ? `Updated ${new Date(data.generatedAt).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", dateStyle: "medium", timeStyle: "short" })} IST`
+        : "";
+      syncDateSelect(data.availableDates);
+      renderReplayBanner();
+      renderQuickCall();
+      renderRegimeBanner();
+      renderHero();
+      renderTables();
+      if (backtestData) renderBacktest();
+    }
+
+    function renderBacktest() {
+      const body = $("bt-body");
+      const sumEl = $("bt-summary");
+      if (!backtestData || !backtestData.rows?.length) {
+        sumEl.innerHTML = "";
+        body.innerHTML = `<tr><td colspan="9" class="empty">No historical backtest data available.</td></tr>`;
+        return;
+      }
+      const s = backtestData.summary;
+      sumEl.innerHTML = `
+        <div class="bt-kpi"><div class="bk-lbl">Sessions Tested</div><div class="bk-val">${s.sessions}</div></div>
+        <div class="bt-kpi"><div class="bk-lbl">PDH Breakouts Triggered</div><div class="bk-val">${s.triggered} / ${s.sessions}</div></div>
+        <div class="bt-kpi"><div class="bk-lbl">Win Rate (Triggered)</div><div class="bk-val ${s.winRateOnTriggeredPct >= 50 ? "pos" : "warn"}">${s.winRateOnTriggeredPct !== null ? `${s.winRateOnTriggeredPct}%` : "—"} (${s.wins}W / ${s.losses}L)</div></div>
+        <div class="bt-kpi"><div class="bk-lbl">Avg Peak Gain</div><div class="bk-val ${s.avgPeakGainPts >= 0 ? "pos" : "neg"}">${s.avgPeakGainPts !== null ? `${signed(s.avgPeakGainPts, 1)} pts (${signed(s.avgPeakGainPct, 1)}%)` : "—"}</div></div>
+        <div class="bt-kpi"><div class="bk-lbl">Net Close P&amp;L</div><div class="bk-val ${s.totalClosePnlPts >= 0 ? "pos" : "neg"}">${signed(s.totalClosePnlPts, 1)} pts</div></div>
+        <div class="bt-kpi"><div class="bk-lbl">Losses Skipped by PDH Filter</div><div class="bk-val pos">${s.savedByFilter} / ${s.noTrigger}</div></div>
+      `;
+
+      body.innerHTML = backtestData.rows.map((r) => {
+        const selCls = r.date === activeDate ? "selected-date" : "";
+        if (!r.available || !r.actual?.available) {
+          return `<tr class="clickable ${selCls}" data-date="${r.date}">
+            <td><strong>${escapeHtml(shortDate(r.date))}</strong><span class="subcell">${r.date}</span></td>
+            <td><span class="regime-pill ${r.regimeTone}" style="font-size:0.74rem;padding:2px 8px">${escapeHtml(r.regimeLabel)} (${r.regimeScore > 0 ? "+" : ""}${r.regimeScore})</span></td>
+            <td class="num ${r.indexMovePct >= 0 ? "pos" : "neg"}">${signed(r.indexMovePct, 2)}%</td>
+            <td colspan="6" class="muted">No Bhavcopy option rows cached for this date</td>
+          </tr>`;
+        }
+        const a = r.actual;
+        const pnlCell = a.triggered
+          ? `<strong class="${a.peakGainPts >= 0 ? "pos" : "neg"}">Peak ${signed(a.peakGainPts, 1)} (${signed(a.peakGainPct, 1)}%)</strong>
+             <span class="subcell ${a.closePnlPts >= 0 ? "pos" : "neg"}">Close ${signed(a.closePnlPts, 1)} (${signed(a.closePnlPct, 1)}%)</span>`
+          : `<span class="muted">Open→Close ${signed(a.openToClosePts, 1)}</span>
+             <span class="subcell">${a.savedByFilter ? "Filter skipped loss" : "No PDH break"}</span>`;
+        const altNote = r.altPick ? `<span class="subcell">Alt: ${escapeHtml(r.altPick.displayName)} (${escapeHtml(r.altPick.outcomeLabel)})</span>` : "";
+        return `<tr class="clickable ${selCls}" data-date="${r.date}" title="Click to inspect all 10 strikes for ${r.date}">
+          <td><strong>${escapeHtml(shortDate(r.date))}</strong><span class="subcell">Exp ${escapeHtml(r.expiry)}${r.isExpiryDay ? " ⚠️" : ""}</span></td>
+          <td><span class="regime-pill ${r.regimeTone}" style="font-size:0.74rem;padding:2px 8px">${escapeHtml(r.regimeLabel)} (${r.regimeScore > 0 ? "+" : ""}${r.regimeScore})</span></td>
+          <td class="num ${r.indexMovePct >= 0 ? "pos" : "neg"}">${signed(r.indexMovePct, 2)}%</td>
+          <td><strong>${escapeHtml(r.pickDisplay)}</strong><span class="subcell">${escapeHtml(r.pickMoneyness)} · Prior ₹${fmt(r.priorLtp, 1)} · ${escapeHtml(r.writerStatus)}</span>${altNote}</td>
+          <td class="num"><span class="verdict ${r.pickBadgeTone}">${r.pickScore}/100</span></td>
+          <td>BO &gt;<strong>${fmtRs(r.breakoutPrice, 1)}</strong><span class="subcell">SL &lt;${fmtRs(r.stopLossPrice, 1)}</span></td>
+          <td>O ${fmt(a.nextOpen, 1)} · <strong class="pos">H ${fmt(a.nextHigh, 1)}</strong><span class="subcell">L ${fmt(a.nextLow, 1)} · C ${fmt(a.nextClose, 1)}</span></td>
+          <td class="num">${pnlCell}</td>
+          <td><strong>${escapeHtml(a.outcomeLabel)}</strong></td>
+        </tr>`;
+      }).join("");
+    }
+
+    function syncSwitcher() {
+      document.querySelectorAll("#switcher button[data-index]").forEach((b) => {
+        b.classList.toggle("active", b.dataset.index === activeIndex);
+      });
+    }
+
+    function syncUrl() {
+      const url = new URL(window.location.href);
+      url.searchParams.set("index", activeIndex);
+      if (activeDate === "live") url.searchParams.delete("date");
+      else url.searchParams.set("date", activeDate);
+      window.history.replaceState({}, "", url);
+    }
+
+    async function load(refresh = false, { silent = false } = {}) {
+      if (inFlight) return;
+      inFlight = true;
+      const btn = $("refresh");
+      if (!silent) {
+        btn.disabled = true;
+        btn.textContent = refresh ? "⏳ Refreshing…" : "⏳ Loading…";
+      }
+      $("error").hidden = true;
+      try {
+        const q = new URLSearchParams({ index: activeIndex });
+        if (activeDate !== "live") q.set("date", activeDate);
+        if (refresh) q.set("refresh", "1");
+        const res = await fetch(`./options-predictor/data?${q.toString()}`, { cache: "no-store" });
+        const body = await res.json();
+        if (!res.ok || !body.ok) throw new Error(body.error || `HTTP ${res.status}`);
+        data = body;
+        lastLoadedAt = Date.now();
+        countdownSec = AUTO_REFRESH_SEC;
+        render();
+      } catch (e) {
+        $("error").hidden = false;
+        $("error").textContent = `Strike Edge load failed: ${e.message}`;
+      } finally {
+        inFlight = false;
+        btn.disabled = false;
+        btn.textContent = "🔄 Refresh Strike Edge";
+      }
+    }
+
+    async function loadBacktest(refresh = false) {
+      const btn = $("run-backtest");
+      btn.disabled = true;
+      btn.textContent = "⏳ Backfilling Bhavcopy…";
+      $("bt-body").innerHTML = `<tr><td colspan="9" class="empty">Loading 60-day ${escapeHtml(activeIndex)} Bhavcopy backtest (first run downloads exchange archives and caches in SQLite)…</td></tr>`;
+      try {
+        const res = await fetch(`./options-predictor/backtest?index=${encodeURIComponent(activeIndex)}${refresh ? "&refresh=1" : ""}`, { cache: "no-store" });
+        const body = await res.json();
+        if (!res.ok || !body.ok) throw new Error(body.error || `HTTP ${res.status}`);
+        backtestData = body;
+        syncDateSelect(body.availableDates);
+        renderBacktest();
+      } catch (e) {
+        $("bt-body").innerHTML = `<tr><td colspan="9" class="empty neg">Backtest failed: ${escapeHtml(e.message)}</td></tr>`;
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "🔄 Reload 60-Day Backtest";
+      }
+    }
+
+    $("switcher").addEventListener("click", (e) => {
+      const b = e.target.closest("button[data-index]");
+      if (!b || b.dataset.index === activeIndex) return;
+      activeIndex = b.dataset.index;
+      syncSwitcher();
+      syncUrl();
+      load(false);
+      loadBacktest(false);
+    });
+    $("date-select").addEventListener("change", (e) => {
+      activeDate = e.target.value || "live";
+      syncUrl();
+      load(false);
+    });
+    $("back-live").addEventListener("click", () => {
+      activeDate = "live";
+      syncUrl();
+      load(false);
+    });
+    $("bt-body").addEventListener("click", (e) => {
+      const tr = e.target.closest("tr[data-date]");
+      if (!tr) return;
+      activeDate = tr.dataset.date;
+      syncUrl();
+      load(false);
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    });
+    $("refresh").addEventListener("click", () => load(true));
+    $("run-backtest").addEventListener("click", () => loadBacktest(true));
+    $("auto-toggle").addEventListener("click", () => {
+      autoEnabled = !autoEnabled;
+      localStorage.setItem(AUTO_KEY, autoEnabled ? "on" : "off");
+      countdownSec = AUTO_REFRESH_SEC;
+      updateAutoStatus();
+    });
+
+    function applySimpleMode(simple) {
+      document.body.classList.toggle("simple-mode", simple);
+      $("simple-toggle").textContent = simple ? "📊 Show Full Details" : "⚡ Simple View";
+    }
+    $("simple-toggle").addEventListener("click", () => {
+      const simple = !document.body.classList.contains("simple-mode");
+      applySimpleMode(simple);
+      localStorage.setItem(SIMPLE_KEY, simple ? "1" : "0");
+    });
+
+    // 1-minute live auto-refresh strictly during NSE/BSE market hours (Mon–Fri, 09:15–15:30 IST).
+    setInterval(() => {
+      if (activeDate === "live" && autoEnabled && isMarketHoursIst() && !document.hidden) {
+        countdownSec -= 1;
+        if (countdownSec <= 0) {
+          countdownSec = AUTO_REFRESH_SEC;
+          load(false, { silent: true });
+        }
+      } else {
+        countdownSec = AUTO_REFRESH_SEC;
+      }
+      updateAutoStatus();
+    }, 1000);
+
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden && activeDate === "live" && autoEnabled && isMarketHoursIst()
+        && Date.now() - lastLoadedAt >= AUTO_REFRESH_SEC * 1000) {
+        load(false, { silent: true });
+      }
+    });
+
+    function applyTheme(light) {
+      document.body.classList.toggle("light", light);
+      $("theme").textContent = light ? "🌙 Dark" : "🌓 Light";
+    }
+    $("theme").addEventListener("click", () => {
+      const light = !document.body.classList.contains("light");
+      applyTheme(light);
+      localStorage.setItem(THEME_KEY, light ? "light" : "dark");
+    });
+    applyTheme(localStorage.getItem(THEME_KEY) === "light");
+    applySimpleMode(localStorage.getItem(SIMPLE_KEY) === "1");
+    syncSwitcher();
+    updateAutoStatus();
+    load(false);
+    loadBacktest(false);
+  </script>
+</body>
+</html>

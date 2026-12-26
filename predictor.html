@@ -1,0 +1,427 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Next-Day Bias Predictor · 15-Day Multi-Factor Model</title>
+  <style>
+    :root {
+      --bg: #070d16;
+      --card: #0e1726;
+      --card-2: #132033;
+      --text: #f5f7fa;
+      --muted: #a6b3c7;
+      --accent: #ff6a00;
+      --accent-hover: #ff8229;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --bad: #f87171;
+      --border: rgba(255, 255, 255, 0.11);
+      color-scheme: dark;
+    }
+    body.light {
+      --bg: #f4f6fa;
+      --card: #ffffff;
+      --card-2: #eef2f8;
+      --text: #0f172a;
+      --muted: #52607a;
+      --accent: #e25d00;
+      --accent-hover: #c94f00;
+      --ok: #15803d;
+      --warn: #b45309;
+      --bad: #dc2626;
+      --border: rgba(15, 23, 42, 0.12);
+      color-scheme: light;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.55;
+      padding: 24px 16px 64px;
+    }
+    .wrap { max-width: 1280px; margin: 0 auto; }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 20px;
+      padding-bottom: 14px;
+      border-bottom: 1px solid var(--border);
+    }
+    h1 { font-size: 1.5rem; }
+    h2 { font-size: 1.05rem; margin-bottom: 12px; }
+    .sub { color: var(--muted); font-size: 0.9rem; max-width: 760px; }
+    .pill {
+      display: inline-block;
+      font-size: 0.78rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--accent);
+    }
+    .topnav { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 16px; }
+    .topnav a {
+      padding: 6px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--card-2);
+      color: var(--text);
+      font-size: 0.85rem;
+      font-weight: 600;
+      text-decoration: none;
+    }
+    .topnav a:hover { border-color: var(--accent); }
+    .topnav a.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+    button {
+      background: var(--card-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      padding: 8px 12px;
+      border-radius: 8px;
+      font-size: 0.88rem;
+      font-weight: 600;
+      font-family: inherit;
+      cursor: pointer;
+    }
+    button:hover { border-color: var(--accent); }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    .btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+    .btn-primary:hover { background: var(--accent-hover); }
+    .header-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 18px 20px;
+      margin-bottom: 20px;
+    }
+    .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin-bottom: 20px; }
+    .kpi {
+      background: linear-gradient(135deg, rgba(255, 106, 0, 0.12), var(--card));
+      border: 1px solid rgba(255, 106, 0, 0.35);
+      border-radius: 12px;
+      padding: 14px 16px;
+    }
+    .kpi .label { font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); font-weight: 700; }
+    .kpi .value { font-size: 1.45rem; font-weight: 800; margin-top: 4px; font-variant-numeric: tabular-nums; }
+    .kpi .hint { font-size: 0.78rem; color: var(--muted); }
+    .cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin-bottom: 20px; }
+    @media (max-width: 1000px) { .cards { grid-template-columns: 1fr; } }
+    .pcard { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 18px; display: flex; flex-direction: column; gap: 14px; }
+    .pcard.bear { border-color: rgba(239, 68, 68, 0.55); background: linear-gradient(180deg, rgba(239, 68, 68, 0.08), var(--card) 40%); }
+    .pcard.bull { border-color: rgba(16, 185, 129, 0.55); background: linear-gradient(180deg, rgba(16, 185, 129, 0.08), var(--card) 40%); }
+    .pcard.neutral { border-color: rgba(245, 158, 11, 0.5); background: linear-gradient(180deg, rgba(245, 158, 11, 0.07), var(--card) 40%); }
+    .pcard-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+    .pcard-head h3 { font-size: 1.15rem; }
+    .pcard-head .close { color: var(--muted); font-size: 0.85rem; font-variant-numeric: tabular-nums; }
+    .bias-pill { display: block; text-align: center; padding: 10px 12px; border-radius: 10px; font-weight: 900; font-size: 1.15rem; letter-spacing: 0.02em; }
+    .bias-pill.bear { background: rgba(239, 68, 68, 0.18); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.6); }
+    .bias-pill.bull { background: rgba(16, 185, 129, 0.18); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.6); }
+    .bias-pill.neutral { background: rgba(245, 158, 11, 0.16); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.55); }
+    body.light .bias-pill.bear { color: #b91c1c; }
+    body.light .bias-pill.bull { color: #047857; }
+    body.light .bias-pill.neutral { color: #b45309; }
+    .action { font-size: 0.85rem; color: var(--muted); text-align: center; }
+    .trap-note { font-size: 0.8rem; font-weight: 700; text-align: center; padding: 6px 10px; border-radius: 8px; }
+    .trap-note.bear { background: rgba(239, 68, 68, 0.12); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.4); }
+    .trap-note.bull { background: rgba(16, 185, 129, 0.12); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.4); }
+    body.light .trap-note.bear { color: #b91c1c; }
+    body.light .trap-note.bull { color: #047857; }
+    .meter-row { display: flex; justify-content: space-between; font-size: 0.75rem; color: var(--muted); font-weight: 700; }
+    .meter-score { font-size: 1.6rem; font-weight: 900; text-align: center; font-variant-numeric: tabular-nums; }
+    .meter { position: relative; height: 10px; border-radius: 999px; background: linear-gradient(90deg, #ef4444 0%, #f59e0b 37.5%, #f59e0b 62.5%, #10b981 100%); opacity: 0.85; }
+    .meter .needle { position: absolute; top: -5px; width: 4px; height: 20px; border-radius: 2px; background: var(--text); box-shadow: 0 0 0 2px var(--card); transform: translateX(-50%); transition: left 0.4s ease; }
+    .triggers { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .trigger { background: var(--card-2); border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px; }
+    .trigger.wide { grid-column: 1 / -1; }
+    .trigger .t-label { font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); font-weight: 700; }
+    .trigger .t-value { font-size: 1.02rem; font-weight: 800; font-variant-numeric: tabular-nums; }
+    .trigger .t-hint { font-size: 0.74rem; color: var(--muted); }
+    .factors { display: flex; flex-wrap: wrap; gap: 6px; }
+    .fpill { display: inline-flex; gap: 6px; align-items: center; padding: 4px 9px; border-radius: 999px; font-size: 0.76rem; font-weight: 700; border: 1px solid var(--border); background: var(--card-2); cursor: help; }
+    .fpill b { font-variant-numeric: tabular-nums; }
+    .fpill.pos { color: var(--ok); border-color: rgba(34, 197, 94, 0.45); }
+    .fpill.neg { color: var(--bad); border-color: rgba(248, 113, 113, 0.45); }
+    .fpill.na { color: var(--muted); opacity: 0.75; }
+    .fpill.acc { color: var(--accent); border-color: rgba(255, 106, 0, 0.45); }
+    .tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
+    .tabs button.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.86rem; white-space: nowrap; }
+    th, td { padding: 9px 10px; text-align: left; border-bottom: 1px solid var(--border); }
+    th { color: var(--muted); font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.05em; }
+    td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+    tbody tr:hover { background: rgba(255, 255, 255, 0.03); }
+    body.light tbody tr:hover { background: rgba(15, 23, 42, 0.04); }
+    tr.pending td { background: rgba(255, 106, 0, 0.06); }
+    .pos { color: var(--ok); font-weight: 700; }
+    .neg { color: var(--bad); font-weight: 700; }
+    .muted { color: var(--muted); font-size: 0.8rem; }
+    .tag { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 0.74rem; font-weight: 800; }
+    .tag.bear { background: rgba(239, 68, 68, 0.15); color: #ef4444; border: 1px solid rgba(239, 68, 68, 0.4); }
+    .tag.bull { background: rgba(16, 185, 129, 0.15); color: #10b981; border: 1px solid rgba(16, 185, 129, 0.4); }
+    .tag.neutral { background: rgba(245, 158, 11, 0.15); color: var(--warn); border: 1px solid rgba(245, 158, 11, 0.4); }
+    .summary { display: flex; flex-wrap: wrap; gap: 16px; font-size: 0.88rem; margin-bottom: 12px; color: var(--muted); }
+    .summary strong { color: var(--text); }
+    .note { font-size: 0.8rem; color: var(--muted); margin-top: 12px; }
+    .err { color: var(--bad); font-size: 0.88rem; margin-bottom: 12px; }
+    .empty { text-align: center; color: var(--muted); padding: 28px 0; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <nav class="topnav">
+      <a href="./">📓 Bias Log</a>
+      <a href="./watch.html">📡 Live Watch</a>
+      <a href="./nifty.html">📈 Nifty Ticker</a>
+      <a href="./banknifty.html">📈 Bank Nifty Ticker</a>
+      <a href="./sensex.html">📈 Sensex Ticker</a>
+      <a href="./performance.html">📊 Signal Performance</a>
+      <a href="./simulator.html">⏪ Replay Simulator</a>
+      <a href="./predictor.html" class="active">🔮 Next-Day Predictor</a>
+      <a href="./options-predictor.html">🎯 Options Predictor</a>
+    </nav>
+    <header>
+      <div>
+        <span class="pill">15-Day Multi-Factor Model</span>
+        <h1>Next-Day Bias Predictor</h1>
+        <p class="sub">Composite −100…+100 score from the EMA-5/EMA-15 trend regime (with dead-cat bounce and pullback setups), a 2-day exhaustion guard, FII index futures and the EOD option chain, with an ATR-15 expected range and a walk-forward backtest that only uses data available before each day.</p>
+      </div>
+      <div class="header-actions">
+        <button id="refresh" class="btn-primary" type="button">🔄 Refresh 15-Day Data</button>
+        <button id="theme" type="button">🌓 Light</button>
+      </div>
+    </header>
+
+    <div class="err" id="error" hidden></div>
+
+    <section class="kpis">
+      <div class="kpi">
+        <div class="label">Next Trading Session</div>
+        <div class="value" id="next-session">—</div>
+        <div class="hint" id="last-session"></div>
+      </div>
+      <div class="kpi">
+        <div class="label">India VIX</div>
+        <div class="value" id="vix">—</div>
+        <div class="hint" id="vix-date"></div>
+      </div>
+      <div class="kpi">
+        <div class="label">Data</div>
+        <div class="value" id="fetched" style="font-size:1.05rem">—</div>
+        <div class="hint">Daily candles cached in SQLite · Kite refetch ≤ every 6 h / after close</div>
+      </div>
+    </section>
+
+    <section class="cards" id="cards">
+      <div class="pcard"><div class="empty">Loading model…</div></div>
+    </section>
+
+    <section class="card">
+      <h2>60-Day Rolling Model Verification</h2>
+      <div class="tabs" id="tabs">
+        <button type="button" data-index="NIFTY" class="active">NIFTY 50</button>
+        <button type="button" data-index="BANKNIFTY">BANK NIFTY</button>
+        <button type="button" data-index="SENSEX">SENSEX</button>
+      </div>
+      <div class="summary" id="bt-summary"></div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Date</th>
+              <th class="num">Prior Close</th>
+              <th class="num">Model Score</th>
+              <th>Predicted Bias</th>
+              <th class="num">Actual Next-Day Move</th>
+              <th>Result</th>
+            </tr>
+          </thead>
+          <tbody id="bt-body"><tr><td colspan="6" class="empty">Loading…</td></tr></tbody>
+        </table>
+      </div>
+      <p class="note">Each row predicts that day using only sessions before it (walk-forward). BULLISH needs a close-to-close move of at least +0.20% and BEARISH at least −0.20% to count as ✅ (flat scratches are ❌); NEUTRAL counts as ✅ when the day moved less than ±0.35%. The score is the plain sum of factor points (Trend Regime −50…+45, 2-Day Exhaustion ±25, FII ±25 and Option Chain ±25 when stored; missing factors count as 0), clamped to ±100, with BEARISH ≤ −25 and BULLISH ≥ +25. The regime guard never calls BULLISH below EMA-15 or BEARISH above it. FII is scored on the day-over-day change in net index futures from NSE's participant-wise OI file (adding shorts is bearish, covering is bullish; ±5,000 contracts is the full ±25); NIFTY and BANK NIFTY option-chain factors use each prior day's official NSE F&amp;O bhavcopy (nearest-expiry PCR and max pain across the full chain); SENSEX uses the last stored intraday snapshot.</p>
+    </section>
+  </div>
+
+  <script>
+    const THEME_KEY = "obl-predictor-theme";
+    const ORDER = ["NIFTY", "BANKNIFTY", "SENSEX"];
+    const $ = (id) => document.getElementById(id);
+    let data = null;
+    let activeTab = "NIFTY";
+
+    const fmt = (n, d = 2) => (n === null || n === undefined || !Number.isFinite(Number(n))
+      ? "—"
+      : Number(n).toLocaleString("en-IN", { minimumFractionDigits: d, maximumFractionDigits: d }));
+    const signed = (n, d = 2) => (n > 0 ? "+" : "") + fmt(n, d);
+    const escapeHtml = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+    const shortDate = (iso) => new Date(`${iso}T00:00:00Z`).toLocaleDateString("en-US", { timeZone: "UTC", weekday: "short", month: "short", day: "numeric" });
+    const sign = (n) => (n > 0 ? "pos" : n < 0 ? "neg" : "na");
+
+    function factorPill(name, pts, available, tip) {
+      if (!available) return `<span class="fpill na" title="${escapeHtml(tip)}">${escapeHtml(name)} <b>n/a</b></span>`;
+      return `<span class="fpill ${sign(pts)}" title="${escapeHtml(tip)}">${escapeHtml(name)} <b>${pts > 0 ? "+" : ""}${pts}</b></span>`;
+    }
+
+    const SETUP_NOTES = {
+      DEAD_CAT_BOUNCE: { cls: "bear", icon: "⚠️", text: "Dead-cat bounce: green day still below EMA-15 and the prior high" },
+      BULLISH_PULLBACK: { cls: "bull", icon: "🟢", text: "Bullish pullback: red day held above EMA-15 and the prior low" },
+      OVERSOLD_RELIEF: { cls: "bull", icon: "🛟", text: "Oversold relief guard: sharp 2-day washout closing near the low — avoid shorting the bounce" },
+      OVERBOUGHT_PULLBACK: { cls: "bear", icon: "🧯", text: "Overbought pullback guard: sharp 2-day spike closing near the high — avoid buying CE at the top" },
+      HAMMER_REVERSAL: { cls: "bull", icon: "🔨", text: "Hammer reversal: 2-day washout low (≤ −1.35%) rejected with a lower wick ≥ half the range — avoid shorting the bounce" },
+      SHOOTING_STAR_REVERSAL: { cls: "bear", icon: "🌠", text: "Shooting star: 2-day spike high (≥ +1.35%) rejected with an upper wick ≥ half the range — avoid buying CE at the top" },
+      CAPPED_BELOW_EMA15: { cls: "bear", icon: "🧱", text: "Regime guard: close below EMA-15, so the score is capped at +15 (no CE call)" },
+      FLOORED_ABOVE_EMA15: { cls: "bull", icon: "🧱", text: "Regime guard: close above EMA-15, so the score is floored at −15 (no PE call)" },
+    };
+
+    const OC_SOURCES = {
+      nse_bhavcopy: "NSE F&O bhavcopy",
+      eod_factors: "nightly prep",
+      snapshot: "intraday snapshot",
+      feed: "live feed",
+    };
+
+    function setupNotes(...keys) {
+      return keys.map((k) => SETUP_NOTES[k]).filter(Boolean)
+        .map((t) => `<div class="trap-note ${t.cls}">${t.icon} ${escapeHtml(t.text)}</div>`).join("");
+    }
+
+    function setupIcons(...keys) {
+      return keys.map((k) => SETUP_NOTES[k]).filter(Boolean)
+        .map((t) => ` <span title="${escapeHtml(t.text)}">${t.icon}</span>`).join("");
+    }
+
+    function cardHtml(p) {
+      if (!p || p.error) {
+        return `<div class="pcard"><div class="pcard-head"><h3>${escapeHtml(p?.label || "")}</h3></div><div class="empty">${escapeHtml(p?.error || "No data")}</div></div>`;
+      }
+      const f = p.factors;
+      const needle = ((p.score + 100) / 200) * 100;
+      const r = f.regime;
+      const x = f.exhaustion;
+      const fi = f.fii;
+      const oc = f.optionChain;
+      const regimeTip = `${r.regime}${r.stacked ? " (EMAs stacked)" : ""}${r.pattern ? ` · ${r.pattern}` : ""} · EMA-5 ${fmt(r.ema5)} · EMA-15 ${fmt(r.ema15)} · prior H ${fmt(r.prev2High)} / L ${fmt(r.prev2Low)}`;
+      const pills = [
+        factorPill("Trend Regime", r.pts, true, regimeTip),
+        factorPill("2-Day Exhaustion", x.pts, true, `2-day return ${fmt(x.ret2dPct)}% (low ${fmt(x.low2dPct)}% / high ${fmt(x.high2dPct)}%) · CLV ${fmt(x.clv)} · wicks L ${fmt(x.lowerWick)} / U ${fmt(x.upperWick)}${x.guard ? ` · ${x.guard}` : " · no guard"} (±25)`),
+        factorPill("FII Futures", fi.pts, fi.available, fi.available ? `FII net ${fmt(fi.indexFuturesNet, 0)} (${fi.tradeDate}) vs ${fmt(fi.priorNet, 0)} (${fi.priorDate}) · day Δ ${fi.delta > 0 ? "+" : ""}${fmt(fi.delta, 0)} · ±5,000 = full ±25` : "No FII day-over-day change for this trade date"),
+        factorPill("Option Chain PCR/Max Pain", oc.pts, oc.available, oc.available ? `PCR ${fmt(oc.pcr)} (${oc.pcrPts > 0 ? "+" : ""}${oc.pcrPts}) · Max Pain ${fmt(oc.maxPain, 0)} (${oc.mpPts > 0 ? "+" : ""}${oc.mpPts}) · Walls R ${fmt(oc.callWall, 0)} / S ${fmt(oc.putWall, 0)} · ${oc.snapshotDate} · ${OC_SOURCES[oc.source] || oc.source || "stored"} (±25)` : "No EOD option-chain data stored for this date"),
+        `<span class="fpill acc" title="Walk-forward over the last ${p.backtest.length} sessions · directional calls ${p.directionalCalls} at ${p.directionalAccuracyPct ?? "—"}%">60-Day Rolling Accuracy <b>${p.backtestAccuracyPct ?? "—"}%</b></span>`,
+      ].join("");
+      return `<div class="pcard ${p.tone}">
+        <div class="pcard-head"><h3>${escapeHtml(p.label)}</h3><span class="close">Close ${fmt(p.close)} · ${escapeHtml(shortDate(p.basedOn))}</span></div>
+        <div class="bias-pill ${p.tone}">${escapeHtml(p.biasLabel)}</div>
+        <div class="action">${escapeHtml(p.action)}</div>
+        ${setupNotes(r.pattern, x.guard, p.regimeGuard)}
+        <div>
+          <div class="meter-score ${sign(p.score)}" title="Sum of factor points ${p.rawPoints > 0 ? "+" : ""}${p.rawPoints}${p.regimeGuard ? ` → ${p.score} after regime guard` : ""}">${p.score > 0 ? "+" : ""}${p.score}</div>
+          <div class="meter"><div class="needle" style="left:${needle}%"></div></div>
+          <div class="meter-row"><span>−100 Bearish</span><span>0</span><span>Bullish +100</span></div>
+        </div>
+        <div class="triggers">
+          <div class="trigger"><div class="t-label">Breakout Above PDH</div><div class="t-value pos">${fmt(p.pdh)}</div><div class="t-hint">CE only above this</div></div>
+          <div class="trigger"><div class="t-label">Breakdown Below PDL</div><div class="t-value neg">${fmt(p.pdl)}</div><div class="t-hint">PE only below this</div></div>
+          <div class="trigger wide"><div class="t-label">Expected ATR-15 Range (±0.65 × ${fmt(p.atr15, 0)})</div><div class="t-value">${fmt(p.expectedDownside)} – ${fmt(p.expectedUpside)}</div><div class="t-hint">${p.vixExpectedMove ? `VIX-implied 1-day move ±${fmt(p.vixExpectedMove, 0)} pts` : ""}</div></div>
+        </div>
+        <div class="factors">${pills}</div>
+      </div>`;
+    }
+
+    function renderCards() {
+      $("cards").innerHTML = ORDER.map((k) => cardHtml(data.indices?.[k])).join("");
+    }
+
+    function renderTable() {
+      const p = data?.indices?.[activeTab];
+      const body = $("bt-body");
+      if (!p || p.error) {
+        body.innerHTML = `<tr><td colspan="6" class="empty">${escapeHtml(p?.error || "No data")}</td></tr>`;
+        $("bt-summary").innerHTML = "";
+        return;
+      }
+      const rows = [...p.backtest].reverse();
+      const pending = `<tr class="pending">
+        <td><strong>${escapeHtml(data.nextSessionLabel || "Next session")}</strong></td>
+        <td class="num">${fmt(p.close)}</td>
+        <td class="num ${sign(p.score)}">${p.score > 0 ? "+" : ""}${p.score}</td>
+        <td><span class="tag ${p.tone}">${escapeHtml(p.biasLabel)}</span></td>
+        <td class="num muted">pending</td>
+        <td>⏳</td>
+      </tr>`;
+      body.innerHTML = pending + rows.map((r) => `<tr>
+        <td>${escapeHtml(shortDate(r.date))}</td>
+        <td class="num">${fmt(r.priorClose)}</td>
+        <td class="num ${sign(r.score)}">${r.score > 0 ? "+" : ""}${r.score}</td>
+        <td><span class="tag ${r.tone}">${escapeHtml(r.biasLabel)}</span>${setupIcons(r.pattern, r.exhaustion, r.regimeGuard)}</td>
+        <td class="num ${sign(r.movePts)}">${signed(r.movePts)} (${signed(r.movePct)}%)</td>
+        <td>${r.hit ? "✅" : "❌"}</td>
+      </tr>`).join("");
+      const hits = p.backtest.filter((r) => r.hit).length;
+      $("bt-summary").innerHTML = `<span>Overall: <strong>${hits}/${p.backtest.length}</strong> (${p.backtestAccuracyPct ?? "—"}%)</span>`
+        + `<span>Directional calls: <strong>${p.directionalCalls}</strong> at <strong>${p.directionalAccuracyPct ?? "—"}%</strong></span>`
+        + `<span>ATR-15: <strong>${fmt(p.atr15, 0)}</strong> pts</span>`;
+    }
+
+    function render() {
+      $("next-session").textContent = data.nextSessionLabel || "—";
+      $("last-session").textContent = data.lastCompletedSession ? `Based on close of ${shortDate(data.lastCompletedSession)}` : "";
+      $("vix").textContent = data.vix ? fmt(data.vix.value) : "—";
+      $("vix-date").textContent = data.vix ? `Close · ${shortDate(data.vix.date)}` : "";
+      $("fetched").textContent = data.candlesFetchedAt
+        ? new Date(data.candlesFetchedAt).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", dateStyle: "medium", timeStyle: "short" }) + " IST"
+        : "—";
+      const err = $("error");
+      err.hidden = !data.fetchError;
+      err.textContent = data.fetchError ? `Kite refresh failed, showing cached candles: ${data.fetchError}` : "";
+      renderCards();
+      renderTable();
+    }
+
+    async function load(refresh = false) {
+      const btn = $("refresh");
+      btn.disabled = true;
+      btn.textContent = refresh ? "⏳ Refreshing…" : "⏳ Loading…";
+      try {
+        const res = await fetch(`./predict-next-day${refresh ? "?refresh=1" : ""}`, { cache: "no-store" });
+        const body = await res.json();
+        if (!res.ok || !body.ok) throw new Error(body.error || `HTTP ${res.status}`);
+        data = body;
+        render();
+      } catch (e) {
+        $("error").hidden = false;
+        $("error").textContent = `Predictor failed: ${e.message}`;
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "🔄 Refresh 15-Day Data";
+      }
+    }
+
+    $("tabs").addEventListener("click", (e) => {
+      const b = e.target.closest("button[data-index]");
+      if (!b) return;
+      activeTab = b.dataset.index;
+      document.querySelectorAll("#tabs button").forEach((x) => x.classList.toggle("active", x === b));
+      if (data) renderTable();
+    });
+    $("refresh").addEventListener("click", () => load(true));
+
+    function applyTheme(light) {
+      document.body.classList.toggle("light", light);
+      $("theme").textContent = light ? "🌙 Dark" : "🌓 Light";
+    }
+    $("theme").addEventListener("click", () => {
+      const light = !document.body.classList.contains("light");
+      applyTheme(light);
+      localStorage.setItem(THEME_KEY, light ? "light" : "dark");
+    });
+    applyTheme(localStorage.getItem(THEME_KEY) === "light");
+    load();
+  </script>
+</body>
+</html>

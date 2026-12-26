@@ -90,6 +90,61 @@ CREATE TABLE IF NOT EXISTS journal_logs (
   lesson TEXT,
   updated_at_ist TEXT
 );
+
+CREATE TABLE IF NOT EXISTS daily_candles (
+  token INTEGER NOT NULL,
+  date_ist TEXT NOT NULL,
+  open REAL,
+  high REAL,
+  low REAL,
+  close REAL,
+  volume REAL,
+  PRIMARY KEY (token, date_ist)
+);
+
+CREATE TABLE IF NOT EXISTS eod_factors (
+  date_ist TEXT PRIMARY KEY,
+  fii_net_futures REAL,
+  nifty_pcr REAL,
+  nifty_max_pain REAL,
+  bnf_pcr REAL,
+  bnf_max_pain REAL,
+  sensex_pcr REAL,
+  sensex_max_pain REAL,
+  updated_at_ist TEXT
+);
+
+CREATE TABLE IF NOT EXISTS option_daily_levels (
+  date_ist TEXT NOT NULL,
+  token INTEGER NOT NULL,
+  tradingsymbol TEXT,
+  pdh REAL,
+  pdl REAL,
+  prev_close REAL,
+  prev_date_ist TEXT,
+  updated_at_ist TEXT,
+  PRIMARY KEY (date_ist, token)
+);
+
+CREATE TABLE IF NOT EXISTS option_bhavcopy (
+  date_ist TEXT NOT NULL,
+  symbol TEXT NOT NULL,
+  expiry TEXT NOT NULL,
+  strike REAL NOT NULL,
+  opt_type TEXT NOT NULL,
+  tradingsymbol TEXT,
+  open REAL,
+  high REAL,
+  low REAL,
+  close REAL,
+  prev_close REAL,
+  underlying REAL,
+  oi REAL,
+  oi_change REAL,
+  volume REAL,
+  PRIMARY KEY (date_ist, symbol, expiry, strike, opt_type)
+);
+CREATE INDEX IF NOT EXISTS idx_option_bhavcopy_lookup ON option_bhavcopy (date_ist, symbol, expiry);
 `;
 
 let db = null;
@@ -489,6 +544,163 @@ export function listSnapshotDates() {
     .map((r) => r.d);
 }
 
+// Latest stored snapshot payload for one IST day (the closest thing to an EOD option-chain snapshot).
+export function lastSnapshotPayloadForDate(date) {
+  if (!getDb()) return null;
+  const row = db.prepare("SELECT payload_json FROM intraday_snapshots WHERE date_ist = ? ORDER BY id DESC LIMIT 1").get(date);
+  return parseJsonOrNull(row?.payload_json);
+}
+
+/* ---------- daily_candles ---------- */
+
+export function upsertDailyCandles(token, candles) {
+  if (!getDb() || !candles?.length) return 0;
+  const stmt = db.prepare(`INSERT INTO daily_candles (token, date_ist, open, high, low, close, volume)
+    VALUES (@token, @date, @open, @high, @low, @close, @volume)
+    ON CONFLICT(token, date_ist) DO UPDATE SET open = excluded.open, high = excluded.high, low = excluded.low,
+      close = excluded.close, volume = excluded.volume`);
+  db.transaction(() => {
+    for (const c of candles) stmt.run({ token: Number(token), volume: 0, ...c });
+  })();
+  return candles.length;
+}
+
+export function readDailyCandles(token, fromDate = "0000-00-00") {
+  if (!getDb()) return null;
+  return db.prepare(`SELECT date_ist AS date, open, high, low, close, volume FROM daily_candles
+    WHERE token = ? AND date_ist >= ? ORDER BY date_ist ASC`).all(Number(token), fromDate);
+}
+
+/* ---------- eod_factors ---------- */
+
+const EOD_FACTOR_COLUMNS = [
+  "fii_net_futures", "nifty_pcr", "nifty_max_pain", "bnf_pcr", "bnf_max_pain", "sensex_pcr", "sensex_max_pain",
+];
+
+// Partial upsert: null/missing fields keep their stored value, so FII and option-chain writers can run separately.
+export function upsertEodFactors(dateIst, fields) {
+  if (!getDb() || !dateIst) return false;
+  const params = { date_ist: String(dateIst), updated_at_ist: istStamp() };
+  for (const c of EOD_FACTOR_COLUMNS) params[c] = num(fields?.[c]);
+  if (EOD_FACTOR_COLUMNS.every((c) => params[c] === null)) return false;
+  db.prepare(`INSERT INTO eod_factors (date_ist, ${EOD_FACTOR_COLUMNS.join(", ")}, updated_at_ist)
+    VALUES (@date_ist, ${EOD_FACTOR_COLUMNS.map((c) => `@${c}`).join(", ")}, @updated_at_ist)
+    ON CONFLICT(date_ist) DO UPDATE SET
+      ${EOD_FACTOR_COLUMNS.map((c) => `${c} = COALESCE(excluded.${c}, ${c})`).join(",\n      ")},
+      updated_at_ist = excluded.updated_at_ist`).run(params);
+  return true;
+}
+
+export function readEodFactors(dateIst) {
+  if (!getDb()) return null;
+  return db.prepare("SELECT * FROM eod_factors WHERE date_ist = ?").get(String(dateIst)) || null;
+}
+
+/* ---------- option_daily_levels ---------- */
+
+export function upsertOptionDailyLevel(entry) {
+  if (!getDb() || !entry?.dateIst || !Number.isFinite(Number(entry.token))) return false;
+  db.prepare(`INSERT INTO option_daily_levels
+      (date_ist, token, tradingsymbol, pdh, pdl, prev_close, prev_date_ist, updated_at_ist)
+    VALUES (@date_ist, @token, @tradingsymbol, @pdh, @pdl, @prev_close, @prev_date_ist, @updated_at_ist)
+    ON CONFLICT(date_ist, token) DO UPDATE SET
+      tradingsymbol = excluded.tradingsymbol,
+      pdh = excluded.pdh,
+      pdl = excluded.pdl,
+      prev_close = excluded.prev_close,
+      prev_date_ist = excluded.prev_date_ist,
+      updated_at_ist = excluded.updated_at_ist`).run({
+    date_ist: String(entry.dateIst),
+    token: Number(entry.token),
+    tradingsymbol: str(entry.tradingsymbol),
+    pdh: num(entry.pdh),
+    pdl: num(entry.pdl),
+    prev_close: num(entry.prevClose),
+    prev_date_ist: str(entry.prevDate),
+    updated_at_ist: istStamp(),
+  });
+  return true;
+}
+
+export function readOptionDailyLevels(dateIst, tokens = []) {
+  if (!getDb() || !dateIst) return new Map();
+  const list = tokens.map(Number).filter(Number.isFinite);
+  const rows = list.length
+    ? db.prepare(`SELECT token, tradingsymbol, pdh, pdl, prev_close AS prevClose, prev_date_ist AS prevDate, updated_at_ist AS updatedAtIst
+        FROM option_daily_levels WHERE date_ist = ? AND token IN (${list.map(() => "?").join(",")})`).all(String(dateIst), ...list)
+    : db.prepare(`SELECT token, tradingsymbol, pdh, pdl, prev_close AS prevClose, prev_date_ist AS prevDate, updated_at_ist AS updatedAtIst
+        FROM option_daily_levels WHERE date_ist = ?`).all(String(dateIst));
+  return new Map(rows.map((r) => [Number(r.token), r]));
+}
+
+/* ---------- option_bhavcopy ---------- */
+
+export function upsertOptionBhavcopyRows(rows) {
+  if (!getDb() || !rows?.length) return 0;
+  const stmt = db.prepare(`INSERT INTO option_bhavcopy
+      (date_ist, symbol, expiry, strike, opt_type, tradingsymbol, open, high, low, close, prev_close, underlying, oi, oi_change, volume)
+    VALUES (@date_ist, @symbol, @expiry, @strike, @opt_type, @tradingsymbol, @open, @high, @low, @close, @prev_close, @underlying, @oi, @oi_change, @volume)
+    ON CONFLICT(date_ist, symbol, expiry, strike, opt_type) DO UPDATE SET
+      tradingsymbol = excluded.tradingsymbol, open = excluded.open, high = excluded.high, low = excluded.low,
+      close = excluded.close, prev_close = excluded.prev_close, underlying = excluded.underlying,
+      oi = excluded.oi, oi_change = excluded.oi_change, volume = excluded.volume`);
+  db.transaction((list) => {
+    for (const r of list) {
+      stmt.run({
+        date_ist: String(r.dateIst),
+        symbol: String(r.symbol),
+        expiry: String(r.expiry),
+        strike: Number(r.strike),
+        opt_type: String(r.optType),
+        tradingsymbol: str(r.tradingsymbol),
+        open: num(r.open) ?? 0,
+        high: num(r.high) ?? 0,
+        low: num(r.low) ?? 0,
+        close: num(r.close) ?? 0,
+        prev_close: num(r.prevClose) ?? 0,
+        underlying: num(r.underlying) ?? 0,
+        oi: num(r.oi) ?? 0,
+        oi_change: num(r.oiChange) ?? 0,
+        volume: num(r.volume) ?? 0,
+      });
+    }
+  })(rows);
+  return rows.length;
+}
+
+export function hasOptionBhavcopyForDate(dateIst, symbol) {
+  if (!getDb() || !dateIst || !symbol) return false;
+  const row = db.prepare("SELECT 1 FROM option_bhavcopy WHERE date_ist = ? AND symbol = ? LIMIT 1").get(String(dateIst), String(symbol));
+  return Boolean(row);
+}
+
+export function readOptionBhavcopyExpiries(dateIst, symbol, minExpiry) {
+  if (!getDb()) return [];
+  return db.prepare(`SELECT DISTINCT expiry FROM option_bhavcopy
+    WHERE date_ist = ? AND symbol = ? AND expiry >= ? ORDER BY expiry ASC`)
+    .all(String(dateIst), String(symbol), String(minExpiry || dateIst))
+    .map((r) => r.expiry);
+}
+
+export function readOptionBhavcopyChain(dateIst, symbol, expiry, strikes = []) {
+  if (!getDb()) return [];
+  const list = strikes.map(Number).filter(Number.isFinite);
+  if (list.length) {
+    return db.prepare(`SELECT date_ist AS dateIst, symbol, expiry, strike, opt_type AS optType, tradingsymbol,
+        open, high, low, close, prev_close AS prevClose, underlying, oi, oi_change AS oiChange, volume
+      FROM option_bhavcopy
+      WHERE date_ist = ? AND symbol = ? AND expiry = ? AND strike IN (${list.map(() => "?").join(",")})
+      ORDER BY strike ASC, opt_type ASC`)
+      .all(String(dateIst), String(symbol), String(expiry), ...list);
+  }
+  return db.prepare(`SELECT date_ist AS dateIst, symbol, expiry, strike, opt_type AS optType, tradingsymbol,
+      open, high, low, close, prev_close AS prevClose, underlying, oi, oi_change AS oiChange, volume
+    FROM option_bhavcopy
+    WHERE date_ist = ? AND symbol = ? AND expiry = ?
+    ORDER BY strike ASC, opt_type ASC`)
+    .all(String(dateIst), String(symbol), String(expiry));
+}
+
 /* ---------- journal_logs ---------- */
 
 function rowToJournal(r) {
@@ -567,6 +779,10 @@ export function getDbStats() {
       intraday_snapshots: count("intraday_snapshots"),
       trades: count("trades"),
       journal_logs: count("journal_logs"),
+      daily_candles: count("daily_candles"),
+      eod_factors: count("eod_factors"),
+      option_daily_levels: count("option_daily_levels"),
+      option_bhavcopy: count("option_bhavcopy"),
     },
     legacyImportAt: getMeta("legacy_import_done"),
   };

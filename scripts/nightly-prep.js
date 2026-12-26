@@ -7,6 +7,7 @@ import { fetchRssHeadlines } from "./rss.js";
 import { commitFeedToGithub, readFeed, writeFeed } from "./feed-store.js";
 import { PAGE_URL, esc, fmtNum, istTimeLabel, round2, sendTelegramMessages, signedPct, signedPts } from "./format.js";
 import { buildPriceStructure, priceStructureLines } from "./price-structure.js";
+import { lastSnapshotPayloadForDate, upsertEodFactors } from "./db.js";
 
 dotenv.config();
 
@@ -66,7 +67,7 @@ function isoToDdmmyyyy(isoDate) {
   return `${d}${m}${y}`;
 }
 
-function parseParticipantOiCsv(csvText) {
+export function parseParticipantOiCsv(csvText) {
   const lines = csvText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   const headerIdx = lines.findIndex((l) => l.startsWith("Client Type,"));
   if (headerIdx === -1) return null;
@@ -97,6 +98,38 @@ function parseParticipantOiCsv(csvText) {
     };
   }
   return participants.FII && participants.Pro ? participants : null;
+}
+
+// Saves the day's FII index futures (keyed by NSE trade date) and EOD option chain (keyed by today) for the
+// next-day predictor, which needs a per-day history that market-feed.json does not keep.
+function persistEodFactors(today, participantOi, feed) {
+  const saved = {};
+  try {
+    const fiiNet = participantOi?.participants?.FII?.indexFuturesNet;
+    if (participantOi?.tradeDate && Number.isFinite(Number(fiiNet))) {
+      saved.fii = upsertEodFactors(participantOi.tradeDate, { fii_net_futures: fiiNet }) ? participantOi.tradeDate : null;
+    }
+    const snap = lastSnapshotPayloadForDate(today) || {};
+    const alertDate = feed?.fnoAlert?.dateIst || null;
+    const pick = (key) => {
+      const s = snap[key];
+      if (s?.pcr > 0 && s?.maxPain > 0) return s;
+      const live = alertDate === today ? feed?.fnoAlert?.[key] : null;
+      return live?.pcr > 0 && live?.maxPain > 0 ? live : null;
+    };
+    const n = pick("nifty");
+    const b = pick("banknifty");
+    const s = pick("sensex");
+    saved.optionChain = upsertEodFactors(today, {
+      nifty_pcr: n?.pcr, nifty_max_pain: n?.maxPain,
+      bnf_pcr: b?.pcr, bnf_max_pain: b?.maxPain,
+      sensex_pcr: s?.pcr, sensex_max_pain: s?.maxPain,
+    }) ? today : null;
+  } catch (err) {
+    saved.error = err.message;
+    console.warn(`EOD factor persist failed: ${err.message}`);
+  }
+  return saved;
 }
 
 function participantGuardrail(participants, deltas) {
@@ -268,6 +301,8 @@ export async function runNightlyPrep(options = {}) {
     oiMap,
   };
 
+  const eodFactors = persistEodFactors(today, participantOi, existing);
+
   let priceStructure = existing.priceStructure || null;
   try {
     priceStructure = await buildPriceStructure(session);
@@ -281,6 +316,7 @@ export async function runNightlyPrep(options = {}) {
     gainers: gainers.length,
     losers: losers.length,
     participantOi: Boolean(participantOi),
+    eodFactors,
     news: stocksInNews.length,
     priceStructure: priceStructure
       ? Object.fromEntries(Object.entries(priceStructure.indices).map(([k, v]) => [k, v?.structureTag ?? null]))

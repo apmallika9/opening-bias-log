@@ -36,6 +36,8 @@ import { getSignalPerformance, normalizeIndexFilter, signalCsvLines } from "./si
 import { deleteJournal, getDb, getDbStats, listJournal, upsertJournal } from "./db.js";
 import { simulateDay } from "./simulate-day.js";
 import { addLadderSseClient, getLadderSnapshot, normalizeIndex, startOptionLadders } from "./option-ladder.js";
+import { predictNextDay } from "./predict-next-day.js";
+import { getOptionsPredictorBacktest, getOptionsPredictorData, normalizeOptionIndex } from "./options-predictor.js";
 
 dotenv.config();
 
@@ -54,6 +56,10 @@ const PAGES = {
   "/banknifty.html": "option-ladder.html",
   "/sensex": "option-ladder.html",
   "/sensex.html": "option-ladder.html",
+  "/predictor": "predictor.html",
+  "/predictor.html": "predictor.html",
+  "/options-predictor": "options-predictor.html",
+  "/options-predictor.html": "options-predictor.html",
 };
 const PORT = Number(process.env.PORT) || 3000;
 const MAX_BODY_BYTES = 10 * 1024;
@@ -310,6 +316,52 @@ const server = http.createServer(async (req, res) => {
 
   if (req.method === "GET" && url.pathname === "/ws-watcher/stream") {
     addSseClient(req, res);
+    return;
+  }
+
+  if (req.method === "GET" && url.pathname === "/predict-next-day") {
+    try {
+      send(res, 200, await predictNextDay({ refresh: url.searchParams.get("refresh") === "1" }));
+    } catch (err) {
+      send(res, 503, { ok: false, error: err.message });
+    }
+    return;
+  }
+
+  if (req.method === "GET" && url.pathname === "/options-predictor/data") {
+    const index = normalizeOptionIndex(url.searchParams.get("index") || "NIFTY");
+    if (!index) {
+      send(res, 400, { ok: false, error: "index must be NIFTY, BANKNIFTY or SENSEX" });
+      return;
+    }
+    const date = url.searchParams.get("date") || null;
+    if (date && date !== "live" && !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      send(res, 400, { ok: false, error: "date must be YYYY-MM-DD or live" });
+      return;
+    }
+    try {
+      send(res, 200, await getOptionsPredictorData({
+        index,
+        date: date === "live" ? null : date,
+        refresh: url.searchParams.get("refresh") === "1",
+      }));
+    } catch (err) {
+      send(res, 503, { ok: false, error: err.message });
+    }
+    return;
+  }
+
+  if (req.method === "GET" && url.pathname === "/options-predictor/backtest") {
+    const index = normalizeOptionIndex(url.searchParams.get("index") || "NIFTY");
+    if (!index) {
+      send(res, 400, { ok: false, error: "index must be NIFTY, BANKNIFTY or SENSEX" });
+      return;
+    }
+    try {
+      send(res, 200, await getOptionsPredictorBacktest({ index, refresh: url.searchParams.get("refresh") === "1" }));
+    } catch (err) {
+      send(res, 503, { ok: false, error: err.message });
+    }
     return;
   }
 
