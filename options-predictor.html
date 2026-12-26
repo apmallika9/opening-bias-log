@@ -326,6 +326,95 @@
     .note { font-size: 0.8rem; color: var(--muted); margin-top: 10px; line-height: 1.55; }
     .err { color: var(--bad); font-size: 0.9rem; margin-bottom: 14px; padding: 10px 14px; border-radius: 10px; border: 1px solid rgba(248, 113, 113, 0.45); background: rgba(239, 68, 68, 0.08); }
     .empty { text-align: center; color: var(--muted); padding: 28px 0; }
+
+    /* Trade & Conditional Execution Panel */
+    .trade-panel {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 16px 18px;
+      margin-bottom: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .trade-panel.mode-live { border-color: rgba(239, 68, 68, 0.65); box-shadow: 0 0 0 1px rgba(239, 68, 68, 0.18); }
+    .trade-panel[hidden] { display: none; }
+    .tp-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+    .tp-title { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-weight: 800; font-size: 0.98rem; }
+    .tp-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+    .mode-pill {
+      display: inline-flex; align-items: center; gap: 5px;
+      padding: 3px 10px; border-radius: 999px; font-size: 0.74rem; font-weight: 800; letter-spacing: 0.04em;
+    }
+    .mode-pill.paper { background: rgba(59, 130, 246, 0.16); color: #60a5fa; border: 1px solid rgba(59, 130, 246, 0.45); }
+    .mode-pill.live { background: rgba(239, 68, 68, 0.2); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.6); }
+    .mode-pill.style { background: var(--card-2); color: var(--muted); border: 1px solid var(--border); }
+    body.light .mode-pill.paper { color: #1d4ed8; }
+    body.light .mode-pill.live { color: #b91c1c; }
+    .tp-form {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+      gap: 10px;
+      align-items: end;
+    }
+    .tp-field { display: flex; flex-direction: column; gap: 4px; }
+    .tp-field label { font-size: 0.68rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); font-weight: 700; }
+    .tp-field input, .tp-field select {
+      background: var(--card-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 10px;
+      font-size: 0.88rem;
+      font-weight: 700;
+      font-family: inherit;
+      font-variant-numeric: tabular-nums;
+      width: 100%;
+    }
+    .tp-field input:focus, .tp-field select:focus { outline: none; border-color: var(--accent); }
+    .tp-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+    .tp-summary { font-size: 0.82rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+    .tp-summary strong { color: var(--text); }
+    .tp-btns { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .btn-buy { background: #10b981; border-color: #10b981; color: #fff; }
+    .btn-buy:hover { background: #059669; border-color: #059669; }
+    .btn-sell { background: #ef4444; border-color: #ef4444; color: #fff; }
+    .btn-sell:hover { background: #dc2626; border-color: #dc2626; }
+    .btn-sm { padding: 4px 9px; font-size: 0.76rem; border-radius: 6px; }
+    .tp-msg { font-size: 0.82rem; padding: 8px 12px; border-radius: 8px; }
+    .tp-msg.ok { background: rgba(34, 197, 94, 0.12); border: 1px solid rgba(34, 197, 94, 0.45); color: var(--ok); }
+    .tp-msg.err { background: rgba(239, 68, 68, 0.1); border: 1px solid rgba(248, 113, 113, 0.45); color: var(--bad); margin-bottom: 0; }
+    .staged-box {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 12px 14px; border-radius: 10px;
+      background: rgba(255, 106, 0, 0.14); border: 1.5px solid rgba(255, 106, 0, 0.75);
+    }
+    .staged-box strong { color: var(--accent); }
+    .rules-list { display: flex; flex-direction: column; gap: 8px; }
+    .rule-row {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 10px 12px; border-radius: 10px;
+      background: var(--card-2); border: 1px solid var(--border);
+      font-size: 0.83rem; font-variant-numeric: tabular-nums;
+    }
+    .rule-row.armed { border-color: rgba(245, 158, 11, 0.55); }
+    .rule-row.monitoring { border-color: rgba(34, 197, 94, 0.6); background: rgba(16, 185, 129, 0.08); }
+    .rule-row.paper-open { border-color: rgba(59, 130, 246, 0.55); background: rgba(59, 130, 246, 0.08); }
+    .rule-row.done { opacity: 0.76; }
+    .rule-main { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    .rule-badge {
+      display: inline-block; padding: 2px 8px; border-radius: 6px; font-size: 0.7rem; font-weight: 800;
+      text-transform: uppercase; letter-spacing: 0.04em; background: var(--card); border: 1px solid var(--border);
+    }
+    .rule-badge.armed { color: var(--warn); border-color: rgba(245, 158, 11, 0.55); }
+    .rule-badge.monitoring { color: var(--ok); border-color: rgba(34, 197, 94, 0.55); }
+    .rule-badge.staged { color: var(--accent); border-color: rgba(255, 106, 0, 0.55); }
+    .rule-badge.bad { color: var(--bad); border-color: rgba(248, 113, 113, 0.55); }
+    .rule-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+    .tp-nifty-note { font-size: 0.84rem; color: var(--muted); display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+    #tp-nifty-body { display: flex; flex-direction: column; gap: 14px; }
+    .tp-nifty-note[hidden], #tp-nifty-body[hidden], #tp-staged-wrap[hidden], .tp-msg[hidden] { display: none; }
   </style>
 </head>
 <body>
@@ -374,6 +463,88 @@
       <div class="qc-line">Loading strike call…</div>
       <div class="qc-right">
         <span class="auto-badge" id="auto-status"><span class="dot"></span>Checking market hours…</span>
+      </div>
+    </section>
+
+    <section class="trade-panel" id="trade-panel" hidden>
+      <div id="tp-non-nifty" class="tp-nifty-note" hidden>
+        <span>🎯 Live/Paper Conditional Buy &amp; Sell is currently enabled for <strong>NIFTY 50</strong> options only.</span>
+        <button id="tp-switch-nifty" type="button" class="btn-sm btn-primary">Switch to NIFTY 50</button>
+      </div>
+
+      <div id="tp-nifty-body">
+        <div class="tp-head">
+          <div class="tp-title">
+            <span>⚡ NIFTY Conditional Buy / Sell</span>
+            <span class="mode-pill paper" id="tp-mode-pill">📝 PAPER</span>
+            <span class="mode-pill style" id="tp-style-pill">AUTO</span>
+            <span class="subcell" id="tp-orders-meta" style="margin-top:0"></span>
+          </div>
+          <div class="tp-controls">
+            <button id="tp-toggle-mode" type="button" class="btn-sm">Switch to LIVE</button>
+            <button id="tp-toggle-style" type="button" class="btn-sm" title="CONFIRM stages orders for a click; AUTO fires immediately when condition hits">Style: AUTO</button>
+            <button id="tp-prefill-btn" type="button" class="btn-sm" title="Re-fill form with the #1 suggested strike">↺ Use #1 Pick</button>
+            <button id="tp-key-btn" type="button" class="btn-sm" title="Set TRIGGER_SECRET for authenticated order actions">🔑 Auth Key</button>
+          </div>
+        </div>
+
+        <div id="tp-staged-wrap" hidden></div>
+
+        <div class="tp-form">
+          <div class="tp-field">
+            <label for="tp-side">Action</label>
+            <select id="tp-side">
+              <option value="BUY">BUY</option>
+              <option value="SELL">SELL</option>
+            </select>
+          </div>
+          <div class="tp-field">
+            <label for="tp-strike">NIFTY Strike</label>
+            <input id="tp-strike" type="number" step="50" min="10000" max="60000" placeholder="25350" />
+          </div>
+          <div class="tp-field">
+            <label for="tp-opt-type">Option</label>
+            <select id="tp-opt-type">
+              <option value="PE">PE (Put)</option>
+              <option value="CE">CE (Call)</option>
+            </select>
+          </div>
+          <div class="tp-field">
+            <label for="tp-operator">Condition</label>
+            <select id="tp-operator">
+              <option value=">=">Only ≥ (Above)</option>
+              <option value="<=">Only ≤ (Below)</option>
+            </select>
+          </div>
+          <div class="tp-field">
+            <label for="tp-trigger">Trigger ₹</label>
+            <input id="tp-trigger" type="number" step="0.05" min="0.05" placeholder="156.0" />
+          </div>
+          <div class="tp-field">
+            <label for="tp-sl">Stop-Loss ₹</label>
+            <input id="tp-sl" type="number" step="0.05" min="0.05" placeholder="116.3" />
+          </div>
+          <div class="tp-field">
+            <label for="tp-target">Target ₹</label>
+            <input id="tp-target" type="number" step="0.05" min="0.05" placeholder="195.0" />
+          </div>
+          <div class="tp-field">
+            <label for="tp-lots">Lots (1–5)</label>
+            <input id="tp-lots" type="number" step="1" min="1" max="5" value="1" />
+          </div>
+        </div>
+
+        <div class="tp-actions">
+          <div class="tp-summary" id="tp-summary">Select a NIFTY strike to arm a conditional trigger or trade now.</div>
+          <div class="tp-btns">
+            <button id="tp-arm-btn" type="button" class="btn-primary">🎯 Arm Conditional</button>
+            <button id="tp-now-btn" type="button" class="btn-buy">⚡ Buy Now</button>
+          </div>
+        </div>
+
+        <div id="tp-msg" class="tp-msg" hidden></div>
+
+        <div class="rules-list" id="tp-rules-list"></div>
       </div>
     </section>
 
@@ -479,6 +650,7 @@
     const THEME_KEY = "obl-options-predictor-theme";
     const SIMPLE_KEY = "obl-options-predictor-simple";
     const AUTO_KEY = "obl-options-predictor-auto";
+    const TRIGGER_SECRET_KEY = "tenaxa_trigger_secret_v1";
     const AUTO_REFRESH_SEC = 60;
     const $ = (id) => document.getElementById(id);
     const params = new URLSearchParams(window.location.search);
@@ -489,6 +661,10 @@
     let activeDate = /^\d{4}-\d{2}-\d{2}$/.test(params.get("date") || "") ? params.get("date") : "live";
     let data = null;
     let backtestData = null;
+    let executorStatus = null;
+    let formDirty = false;
+    let formBusy = false;
+    let orderSse = null;
     let inFlight = false;
     let autoEnabled = localStorage.getItem(AUTO_KEY) !== "off";
     let countdownSec = AUTO_REFRESH_SEC;
@@ -747,6 +923,10 @@
       const spreadCls = s.spreadPct <= 1.0 ? "pos" : s.spreadPct <= 1.8 ? "warn" : "neg";
       const depthCls = s.depthRatio >= 1.25 ? "pos" : s.depthRatio < 0.85 ? "neg" : "";
 
+      const loadBtn = activeIndex === "NIFTY" && activeDate === "live"
+        ? ` <button type="button" class="btn-sm" data-load-strike="${s.strike}" data-load-side="${s.side}" title="Load ${fmt(s.strike, 0)} ${s.side} into Conditional Buy/Sell panel">🎯 Load</button>`
+        : "";
+
       return `<tr class="${s.rank === 1 ? "top-row" : ""}">
         <td>
           <span class="rank-chip ${s.rank === 1 ? "r1" : ""}">#${s.rank}</span><strong>${fmt(s.strike, 0)} ${s.side}</strong>
@@ -774,7 +954,7 @@
         </td>
         <td class="num">${payoff}</td>
         <td title="${escapeHtml(tip)}">
-          <span class="verdict ${s.badgeTone}">${escapeHtml(s.badge)}</span>
+          <span class="verdict ${s.badgeTone}">${escapeHtml(s.badge)}</span>${loadBtn}
           <span class="subcell">
             <strong>${s.strikeEdgeScore}%</strong>
             <span class="edge-bar"><span class="edge-fill ${s.badgeTone}" style="width:${s.strikeEdgeScore}%"></span></span>
@@ -846,10 +1026,328 @@
       syncDateSelect(data.availableDates);
       renderReplayBanner();
       renderQuickCall();
+      if (activeIndex === "NIFTY" && activeDate === "live" && !formDirty && data.topPicks?.[0]) {
+        prefillTradeForm(data.topPicks[0], { markClean: true });
+      }
+      renderTradePanel();
       renderRegimeBanner();
       renderHero();
       renderTables();
       if (backtestData) renderBacktest();
+    }
+
+    /* ---------- Conditional & Live/Paper Buy/Sell Panel ---------- */
+
+    function showTradeMsg(text, isErr = false) {
+      const el = $("tp-msg");
+      if (!text) {
+        el.hidden = true;
+        return;
+      }
+      el.hidden = false;
+      el.className = `tp-msg ${isErr ? "err" : "ok"}`;
+      el.textContent = text;
+    }
+
+    function getTriggerSecret(forcePrompt = false) {
+      let secret = localStorage.getItem(TRIGGER_SECRET_KEY) || "";
+      if (!secret || forcePrompt) {
+        const entered = window.prompt("Enter TRIGGER_SECRET (stored in this browser's localStorage for order controls):", secret);
+        if (entered === null) return null;
+        secret = entered.trim();
+        if (secret) localStorage.setItem(TRIGGER_SECRET_KEY, secret);
+        else localStorage.removeItem(TRIGGER_SECRET_KEY);
+      }
+      return secret || null;
+    }
+
+    async function postOrderAction(path, body = {}) {
+      const secret = getTriggerSecret(false);
+      if (!secret) throw new Error("TRIGGER_SECRET required — click 🔑 Auth Key to unlock");
+      const res = await fetch(path, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-trigger-secret": secret,
+        },
+        body: JSON.stringify(body),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (res.status === 401) {
+        localStorage.removeItem(TRIGGER_SECRET_KEY);
+        throw new Error("Unauthorized — invalid TRIGGER_SECRET (cleared; click 🔑 Auth Key to re-enter)");
+      }
+      if (!res.ok || !json.ok) {
+        throw new Error(json.error || `Request failed (${res.status})`);
+      }
+      if (json.status?.executor) {
+        executorStatus = json.status.executor;
+        renderTradePanel();
+      } else {
+        await fetchOrderStatus();
+      }
+      return json;
+    }
+
+    async function fetchOrderStatus() {
+      try {
+        const res = await fetch("./orders/status", { cache: "no-store" });
+        if (!res.ok) return;
+        executorStatus = await res.json();
+        renderTradePanel();
+      } catch { /* ignore transient offline */ }
+    }
+
+    function startOrderStream() {
+      if (orderSse) return;
+      try {
+        orderSse = new EventSource("./ws-watcher/stream");
+        orderSse.onmessage = (ev) => {
+          try {
+            const payload = JSON.parse(ev.data);
+            if (payload?.executor) {
+              executorStatus = payload.executor;
+              renderTradePanel();
+            }
+          } catch { /* ignore malformed event */ }
+        };
+        orderSse.onerror = () => {
+          // EventSource auto-reconnects; fallback fetch keeps status fresh.
+        };
+      } catch { /* EventSource unsupported */ }
+    }
+
+    function findLoadedStrike(strike, side) {
+      if (!data) return null;
+      const list = side === "CE" ? (data.calls || []) : (data.puts || []);
+      return list.find((s) => Number(s.strike) === Number(strike)) || null;
+    }
+
+    function roundTick(v) {
+      return Math.round(Number(v) * 20) / 20;
+    }
+
+    function prefillTradeForm(s, { markClean = false } = {}) {
+      if (!s) return;
+      $("tp-side").value = "BUY";
+      $("tp-strike").value = String(s.strike);
+      $("tp-opt-type").value = s.side;
+      $("tp-operator").value = ">=";
+      const trig = Number(s.optionBreakoutPrice) || Number(s.ltp) || 0;
+      const sl = Number(s.optionStopLossPrice) || (trig > 0 ? roundTick(trig * 0.75) : 0);
+      const tgt = trig > 0 ? roundTick(trig * 1.25) : 0;
+      $("tp-trigger").value = trig > 0 ? trig.toFixed(1) : "";
+      $("tp-sl").value = sl > 0 ? sl.toFixed(1) : "";
+      $("tp-target").value = tgt > 0 ? tgt.toFixed(1) : "";
+      if (!$("tp-lots").value) $("tp-lots").value = String(executorStatus?.defaultLots || 1);
+      formDirty = !markClean;
+      updateTradeSummary();
+    }
+
+    function readTradeForm() {
+      const side = $("tp-side").value;
+      const strike = Number($("tp-strike").value);
+      const optionType = $("tp-opt-type").value;
+      const operator = $("tp-operator").value;
+      const triggerPrice = Number($("tp-trigger").value);
+      const slRaw = $("tp-sl").value.trim();
+      const tgtRaw = $("tp-target").value.trim();
+      const stopLoss = slRaw === "" ? null : Number(slRaw);
+      const target = tgtRaw === "" ? null : Number(tgtRaw);
+      const lots = Number($("tp-lots").value || 1);
+      return { side, strike, optionType, operator, triggerPrice, stopLoss, target, lots };
+    }
+
+    function updateTradeSummary() {
+      const f = readTradeForm();
+      const matched = findLoadedStrike(f.strike, f.optionType);
+      const nowStr = matched ? ` (Now ${fmtRs(matched.ltp, 1)})` : "";
+      const opWord = f.operator === "<=" ? "≤" : "≥";
+      const slStr = f.stopLoss ? `SL ${fmtRs(f.stopLoss, 1)}` : "SL default";
+      const tgtStr = f.target ? `Target ${fmtRs(f.target, 1)}` : "Target default";
+      const isBuy = f.side === "BUY";
+      $("tp-arm-btn").textContent = Number.isFinite(f.triggerPrice) && f.triggerPrice > 0
+        ? `🎯 Arm ${f.side} (Only ${opWord} ${fmtRs(f.triggerPrice, 1)})`
+        : `🎯 Arm Conditional`;
+      const nowBtn = $("tp-now-btn");
+      nowBtn.textContent = isBuy ? "⚡ Buy Now" : "⚡ Sell Now";
+      nowBtn.className = isBuy ? "btn-buy" : "btn-sell";
+
+      if (f.strike > 0 && f.triggerPrice > 0) {
+        const modeTag = executorStatus?.mode === "LIVE"
+          ? `LIVE · ${executorStatus.executionStyle}`
+          : "PAPER";
+        $("tp-summary").innerHTML = `<strong>${escapeHtml(f.side)} ${f.lots}L NIFTY ${fmt(f.strike, 0)} ${escapeHtml(f.optionType)}</strong> · only when LTP <strong>${opWord} ${fmtRs(f.triggerPrice, 1)}</strong>${escapeHtml(nowStr)} · Auto-Exit ${escapeHtml(slStr)} · ${escapeHtml(tgtStr)} · [${escapeHtml(modeTag)}]`;
+      } else {
+        $("tp-summary").textContent = "Enter a NIFTY strike and trigger price to arm a conditional order.";
+      }
+    }
+
+    function ruleStatusBadge(status) {
+      if (status === "ARMED") return `<span class="rule-badge armed">⏳ ARMED</span>`;
+      if (status === "MONITORING_EXIT") return `<span class="rule-badge monitoring">🛡️ LIVE EXIT WATCH</span>`;
+      if (status === "STAGED") return `<span class="rule-badge staged">⚠️ STAGED</span>`;
+      if (status === "TRIGGERING" || status === "EXITING") return `<span class="rule-badge staged">⏳ ${escapeHtml(status)}</span>`;
+      if (status === "EXITED_TARGET" || status === "FILLED_PAPER" || status === "FILLED_LIVE") return `<span class="rule-badge monitoring">✅ ${escapeHtml(status)}</span>`;
+      if (status === "FAILED" || status === "EXIT_FAILED" || status === "MISSED" || status === "SKIPPED") return `<span class="rule-badge bad">❌ ${escapeHtml(status)}</span>`;
+      return `<span class="rule-badge">${escapeHtml(status)}</span>`;
+    }
+
+    function renderTradePanel() {
+      const panel = $("trade-panel");
+      if (activeDate !== "live") {
+        panel.hidden = true;
+        return;
+      }
+      panel.hidden = false;
+      const isNifty = activeIndex === "NIFTY";
+      $("tp-non-nifty").hidden = isNifty;
+      $("tp-nifty-body").hidden = !isNifty;
+      if (!isNifty) {
+        panel.className = "trade-panel";
+        return;
+      }
+
+      const ex = executorStatus;
+      const isLive = ex?.mode === "LIVE";
+      const style = ex?.executionStyle || "AUTO";
+      panel.className = `trade-panel ${isLive ? "mode-live" : ""}`;
+
+      const modePill = $("tp-mode-pill");
+      modePill.className = `mode-pill ${isLive ? "live" : "paper"}`;
+      modePill.textContent = isLive ? "🔴 LIVE KITE" : "📝 PAPER";
+
+      const stylePill = $("tp-style-pill");
+      stylePill.textContent = isLive ? (style === "AUTO" ? "🤖 AUTO-FIRE" : "✋ CONFIRM") : "SIMULATED";
+
+      $("tp-toggle-mode").textContent = isLive ? "Switch to PAPER" : "Switch to LIVE";
+      $("tp-toggle-mode").className = isLive ? "btn-sm" : "btn-sm btn-sell";
+      $("tp-toggle-style").textContent = style === "AUTO" ? "Switch to CONFIRM" : "Switch to AUTO";
+
+      const hasKey = Boolean(localStorage.getItem(TRIGGER_SECRET_KEY));
+      $("tp-key-btn").textContent = hasKey ? "🔑 Key Set" : "🔑 Set Auth Key";
+
+      if (ex) {
+        const used = isLive ? ex.ordersPlacedToday : ex.paperOrdersToday;
+        const win = ex.inOrderWindow ? "🟢 Window Open (09:15–15:15 IST)" : "⏸️ Outside 09:15–15:15 IST";
+        const cond = ex.conditional;
+        const armedText = cond ? ` · Armed ${cond.armedCount}/${cond.maxArmed}` : "";
+        const monText = cond && cond.monitoringCount ? ` · Live Watch ${cond.monitoringCount}` : "";
+        $("tp-orders-meta").textContent = `${used}/${ex.maxOrdersPerDay} orders today${armedText}${monText} · ${win}`;
+      }
+
+      // Staged LIVE order awaiting confirmation
+      const stagedWrap = $("tp-staged-wrap");
+      const staged = ex?.stagedOrder;
+      if (staged && staged.status === "STAGED_AWAITING_CONFIRM") {
+        const secLeft = Math.max(0, Math.round((staged.expiresAtMs - Date.now()) / 1000));
+        const slTgt = (staged.customStopLoss || staged.customTarget)
+          ? ` · Auto-Exit SL ${staged.customStopLoss ? fmtRs(staged.customStopLoss, 1) : "off"} / Tgt ${staged.customTarget ? fmtRs(staged.customTarget, 1) : "off"}`
+          : "";
+        stagedWrap.hidden = false;
+        stagedWrap.innerHTML = `
+          <div class="staged-box">
+            <div>
+              <strong>⚠️ LIVE ORDER STAGED — AWAITING CONFIRM (${secLeft}s left)</strong>
+              <div class="subcell" style="color:var(--text)">
+                ${escapeHtml(staged.side)} ${staged.lots}L (${staged.quantity}) <strong>${escapeHtml(staged.tradingsymbol)}</strong> · LIMIT ${fmtRs(staged.limitPrice, 2)} (LTP ${fmtRs(staged.ltp, 2)})${escapeHtml(slTgt)}
+              </div>
+            </div>
+            <div class="rule-actions">
+              <button type="button" class="btn-buy btn-sm" data-confirm-staged="${escapeHtml(staged.id)}">✅ Confirm &amp; Place Live</button>
+              <button type="button" class="btn-sm" data-cancel-staged="1">✖ Discard</button>
+            </div>
+          </div>`;
+      } else {
+        stagedWrap.hidden = true;
+        stagedWrap.innerHTML = "";
+      }
+
+      // Active PAPER trade + Conditional rules list
+      const rows = [];
+      const openPaper = ex?.paper?.openTrade;
+      if (openPaper) {
+        const pnl = openPaper.live?.netPnl;
+        const pnlCls = pnl >= 0 ? "pos" : "neg";
+        const pnlText = pnl !== undefined ? `${pnl >= 0 ? "+" : "−"}₹${Math.abs(Math.round(pnl)).toLocaleString("en-IN")} (${signed(openPaper.live?.pnlPct, 1)}%)` : "—";
+        rows.push(`
+          <div class="rule-row paper-open">
+            <div class="rule-main">
+              <span class="rule-badge">📝 OPEN PAPER</span>
+              <strong>${escapeHtml(openPaper.side)} ${openPaper.lots}L ${escapeHtml(openPaper.tradingsymbol)}</strong>
+              <span>Entry ${fmtRs(openPaper.entryFillPrice, 2)} · Mark ${fmtRs(openPaper.live?.markPrice, 2)}</span>
+              <span>SL <strong class="neg">${fmtRs(openPaper.stopLoss, 1)}</strong> · Tgt <strong class="pos">${fmtRs(openPaper.target, 1)}</strong></span>
+              <span class="${pnlCls}">${pnlText}</span>
+            </div>
+            <div class="rule-actions">
+              <button type="button" class="btn-sell btn-sm" data-close-paper="1">🏁 Close Paper Now</button>
+            </div>
+          </div>`);
+      }
+
+      const condRules = ex?.conditional?.rules || [];
+      const activeRules = condRules.filter((r) => ["ARMED", "MONITORING_EXIT", "STAGED", "TRIGGERING", "EXITING", "EXIT_FAILED"].includes(r.status));
+      const pastRules = condRules.filter((r) => !["ARMED", "MONITORING_EXIT", "STAGED", "TRIGGERING", "EXITING", "EXIT_FAILED"].includes(r.status)).slice(0, 6);
+
+      for (const r of activeRules) {
+        const opWord = r.operator === "<=" ? "≤" : r.operator === "NOW" ? "@" : "≥";
+        const rowCls = r.status === "ARMED" ? "armed" : r.status === "MONITORING_EXIT" ? "monitoring" : "";
+        let details = "";
+        if (r.status === "ARMED") {
+          const gapPts = r.lastLtp ? r.triggerPrice - r.lastLtp : null;
+          const gapStr = gapPts !== null ? ` (${gapPts >= 0 ? "+" : ""}${fmt(gapPts, 1)} pts away)` : "";
+          details = `<span>Only <strong>${opWord} ${fmtRs(r.triggerPrice, 1)}</strong> · Now ${fmtRs(r.lastLtp, 1)}${escapeHtml(gapStr)}</span>
+            <span>SL <strong class="neg">${r.stopLoss ? fmtRs(r.stopLoss, 1) : "auto"}</strong> · Tgt <strong class="pos">${r.target ? fmtRs(r.target, 1) : "auto"}</strong></span>
+            <span class="muted">Session ${escapeHtml(r.sessionDateIst)}</span>`;
+        } else {
+          const pnl = r.live?.grossPnl;
+          const pnlCls = pnl >= 0 ? "pos" : "neg";
+          const pnlStr = r.live ? `<span class="${pnlCls}">${pnl >= 0 ? "+" : "−"}₹${Math.abs(Math.round(pnl)).toLocaleString("en-IN")} (${signed(r.live.pnlPct, 1)}%)</span>` : "";
+          details = `<span>Entry ${fmtRs(r.entryPrice, 2)} · Now <strong>${fmtRs(r.lastLtp, 2)}</strong></span>
+            <span>SL <strong class="neg">${r.stopLoss ? fmtRs(r.stopLoss, 1) : "off"}</strong> · Tgt <strong class="pos">${r.target ? fmtRs(r.target, 1) : "off"}</strong></span>
+            ${pnlStr}
+            ${r.note ? `<span class="muted">${escapeHtml(r.note)}</span>` : ""}`;
+        }
+
+        const actions = [];
+        if (r.status === "ARMED" || r.status === "MONITORING_EXIT") {
+          actions.push(`<button type="button" class="btn-sm" data-edit-rule="${escapeHtml(r.id)}">✏️ Edit SL/Tgt</button>`);
+        }
+        if (r.status === "MONITORING_EXIT" || r.status === "EXIT_FAILED") {
+          const exitWord = r.side === "SELL" ? "Buy / Cover Now" : "Sell / Exit Now";
+          actions.push(`<button type="button" class="btn-sell btn-sm" data-exit-rule="${escapeHtml(r.id)}">🔴 ${exitWord}</button>`);
+        }
+        if (r.status === "ARMED" || r.status === "STAGED" || r.status === "MONITORING_EXIT") {
+          const cancelLbl = r.status === "MONITORING_EXIT" ? "Disarm Watch" : "✖ Cancel";
+          actions.push(`<button type="button" class="btn-sm" data-cancel-rule="${escapeHtml(r.id)}">${cancelLbl}</button>`);
+        }
+
+        rows.push(`
+          <div class="rule-row ${rowCls}">
+            <div class="rule-main">
+              ${ruleStatusBadge(r.status)}
+              <strong>${escapeHtml(r.side)} ${r.lots}L (${r.quantity}) NIFTY ${fmt(r.strike, 0)} ${escapeHtml(r.optionType)}</strong>
+              ${details}
+            </div>
+            <div class="rule-actions">${actions.join("")}</div>
+          </div>`);
+      }
+
+      for (const r of pastRules) {
+        const opWord = r.operator === "<=" ? "≤" : r.operator === "NOW" ? "@" : "≥";
+        const info = r.lastError || r.note || `${opWord} ${fmtRs(r.triggerPrice, 1)}`;
+        rows.push(`
+          <div class="rule-row done">
+            <div class="rule-main">
+              ${ruleStatusBadge(r.status)}
+              <strong>${escapeHtml(r.side)} ${r.lots}L NIFTY ${fmt(r.strike, 0)} ${escapeHtml(r.optionType)}</strong>
+              <span class="muted">${escapeHtml(info)} · ${escapeHtml(r.updatedAtIst || r.createdAtIst || "")}</span>
+            </div>
+          </div>`);
+      }
+
+      $("tp-rules-list").innerHTML = rows.join("");
+      updateTradeSummary();
     }
 
     function renderBacktest() {
@@ -969,11 +1467,208 @@
       const b = e.target.closest("button[data-index]");
       if (!b || b.dataset.index === activeIndex) return;
       activeIndex = b.dataset.index;
+      formDirty = false;
       syncSwitcher();
       syncUrl();
       load(false);
       loadBacktest(false);
     });
+    $("tp-switch-nifty").addEventListener("click", () => {
+      activeIndex = "NIFTY";
+      formDirty = false;
+      syncSwitcher();
+      syncUrl();
+      load(false);
+      loadBacktest(false);
+    });
+    ["tp-side", "tp-strike", "tp-opt-type", "tp-operator", "tp-trigger", "tp-sl", "tp-target", "tp-lots"].forEach((id) => {
+      $(id).addEventListener("input", () => {
+        formDirty = true;
+        updateTradeSummary();
+      });
+      $(id).addEventListener("change", () => {
+        formDirty = true;
+        updateTradeSummary();
+      });
+    });
+    $("tp-prefill-btn").addEventListener("click", () => {
+      if (data?.topPicks?.[0]) {
+        prefillTradeForm(data.topPicks[0], { markClean: true });
+        showTradeMsg(`Pre-filled with #1 pick: ${data.topPicks[0].displayName} (> ₹${fmt(data.topPicks[0].optionBreakoutPrice, 1)} · SL ₹${fmt(data.topPicks[0].optionStopLossPrice, 1)})`);
+      }
+    });
+    $("tp-key-btn").addEventListener("click", () => {
+      const secret = getTriggerSecret(true);
+      renderTradePanel();
+      if (secret) showTradeMsg("Auth key saved in this browser.");
+    });
+    $("tp-toggle-mode").addEventListener("click", async () => {
+      if (formBusy) return;
+      const isLive = executorStatus?.mode === "LIVE";
+      let body;
+      if (isLive) {
+        body = { mode: "PAPER" };
+      } else {
+        const typed = window.prompt("Switch to LIVE Kite execution? Real money orders will be enabled.\nType LIVE to confirm:");
+        if (typed !== "LIVE") return;
+        body = { mode: "LIVE", confirm: "LIVE" };
+      }
+      formBusy = true;
+      showTradeMsg("");
+      try {
+        await postOrderAction("./orders/mode", body);
+        showTradeMsg(isLive ? "Switched to PAPER mode." : "🔴 Switched to LIVE Kite mode.");
+      } catch (err) {
+        showTradeMsg(err.message, true);
+      } finally {
+        formBusy = false;
+      }
+    });
+    $("tp-toggle-style").addEventListener("click", async () => {
+      if (formBusy) return;
+      const cur = executorStatus?.executionStyle || "AUTO";
+      let body;
+      if (cur === "AUTO") {
+        body = { executionStyle: "CONFIRM" };
+      } else {
+        const typed = window.prompt("Switch to AUTO-FIRE? Triggered LIVE conditions will place Kite MIS LIMIT orders immediately without a manual Confirm click.\nType AUTO to confirm:");
+        if (typed !== "AUTO") return;
+        body = { executionStyle: "AUTO", confirm: "AUTO" };
+      }
+      formBusy = true;
+      showTradeMsg("");
+      try {
+        await postOrderAction("./orders/mode", body);
+        showTradeMsg(`Execution style set to ${body.executionStyle}.`);
+      } catch (err) {
+        showTradeMsg(err.message, true);
+      } finally {
+        formBusy = false;
+      }
+    });
+    $("tp-arm-btn").addEventListener("click", async () => {
+      if (formBusy) return;
+      const f = readTradeForm();
+      if (!(f.strike > 0) || f.strike % 50 !== 0) return showTradeMsg("NIFTY strike must be a multiple of 50.", true);
+      if (!(f.triggerPrice > 0)) return showTradeMsg("Enter a valid Trigger ₹ price.", true);
+      const modeLabel = executorStatus?.mode === "LIVE"
+        ? `LIVE (${executorStatus.executionStyle})`
+        : "PAPER";
+      if (executorStatus?.mode === "LIVE") {
+        const opWord = f.operator === "<=" ? "≤" : "≥";
+        const ok = window.confirm(
+          `Arm LIVE (${executorStatus.executionStyle}) conditional order?\n\n${f.side} ${f.lots} lot(s) NIFTY ${f.strike} ${f.optionType}\nTrigger: LTP ${opWord} ₹${f.triggerPrice}\nStop-Loss: ${f.stopLoss ? `₹${f.stopLoss}` : "off"} · Target: ${f.target ? `₹${f.target}` : "off"}`,
+        );
+        if (!ok) return;
+      }
+      formBusy = true;
+      $("tp-arm-btn").disabled = true;
+      showTradeMsg("");
+      try {
+        await postOrderAction("./orders/conditional/arm", f);
+        showTradeMsg(`🎯 Armed ${modeLabel} conditional: ${f.side} ${f.lots}L NIFTY ${f.strike} ${f.optionType} when LTP ${f.operator === "<=" ? "≤" : "≥"} ₹${fmt(f.triggerPrice, 1)}.`);
+      } catch (err) {
+        showTradeMsg(err.message, true);
+      } finally {
+        formBusy = false;
+        $("tp-arm-btn").disabled = false;
+      }
+    });
+    $("tp-now-btn").addEventListener("click", async () => {
+      if (formBusy) return;
+      const f = readTradeForm();
+      if (!(f.strike > 0) || f.strike % 50 !== 0) return showTradeMsg("NIFTY strike must be a multiple of 50.", true);
+      const isLive = executorStatus?.mode === "LIVE";
+      const ok = window.confirm(
+        isLive
+          ? `Stage LIVE ${f.side} ${f.lots} lot(s) NIFTY ${f.strike} ${f.optionType} now?\n(Nothing hits Kite until you click Confirm; SL ${f.stopLoss ? `₹${f.stopLoss}` : "off"} / Tgt ${f.target ? `₹${f.target}` : "off"} will arm after Confirm.)`
+          : `Simulate PAPER ${f.side} ${f.lots} lot(s) NIFTY ${f.strike} ${f.optionType} now?\nSL ${f.stopLoss ? `₹${f.stopLoss}` : "default"} · Target ${f.target ? `₹${f.target}` : "default"}`,
+      );
+      if (!ok) return;
+      formBusy = true;
+      $("tp-now-btn").disabled = true;
+      showTradeMsg("");
+      try {
+        await postOrderAction("./orders/manual", {
+          side: f.side,
+          optionType: f.optionType,
+          strike: f.strike,
+          lots: f.lots,
+          stopLoss: f.stopLoss,
+          target: f.target,
+        });
+        showTradeMsg(isLive
+          ? `⚠️ Staged LIVE ${f.side} NIFTY ${f.strike} ${f.optionType} — click Confirm above to send to Kite.`
+          : `📝 Placed PAPER ${f.side} NIFTY ${f.strike} ${f.optionType}.`);
+      } catch (err) {
+        showTradeMsg(err.message, true);
+      } finally {
+        formBusy = false;
+        $("tp-now-btn").disabled = false;
+      }
+    });
+    $("trade-panel").addEventListener("click", async (e) => {
+      const confirmBtn = e.target.closest("button[data-confirm-staged]");
+      const cancelStagedBtn = e.target.closest("button[data-cancel-staged]");
+      const closePaperBtn = e.target.closest("button[data-close-paper]");
+      const cancelRuleBtn = e.target.closest("button[data-cancel-rule]");
+      const editRuleBtn = e.target.closest("button[data-edit-rule]");
+      const exitRuleBtn = e.target.closest("button[data-exit-rule]");
+      if (!confirmBtn && !cancelStagedBtn && !closePaperBtn && !cancelRuleBtn && !editRuleBtn && !exitRuleBtn) return;
+      if (formBusy) return;
+      formBusy = true;
+      showTradeMsg("");
+      try {
+        if (confirmBtn) {
+          if (!window.confirm("Confirm and send this LIVE MIS LIMIT order to Kite now?")) return;
+          await postOrderAction("./orders/confirm", { id: confirmBtn.dataset.confirmStaged });
+          showTradeMsg("✅ LIVE order placed on Kite.");
+        } else if (cancelStagedBtn) {
+          await postOrderAction("./orders/cancel", {});
+          showTradeMsg("Staged live order discarded.");
+        } else if (closePaperBtn) {
+          await postOrderAction("./orders/close-paper", {});
+          showTradeMsg("Paper trade closed.");
+        } else if (cancelRuleBtn) {
+          await postOrderAction("./orders/conditional/cancel", { id: cancelRuleBtn.dataset.cancelRule });
+          showTradeMsg("Conditional rule cancelled / disarmed.");
+        } else if (editRuleBtn) {
+          const rule = (executorStatus?.conditional?.rules || []).find((r) => r.id === editRuleBtn.dataset.editRule);
+          if (!rule) return;
+          const slIn = window.prompt(`New Stop-Loss ₹ for ${rule.tradingsymbol} (blank to turn off):`, rule.stopLoss ?? "");
+          if (slIn === null) return;
+          const tgtIn = window.prompt(`New Target ₹ for ${rule.tradingsymbol} (blank to turn off):`, rule.target ?? "");
+          if (tgtIn === null) return;
+          await postOrderAction("./orders/conditional/update", {
+            id: rule.id,
+            stopLoss: slIn.trim() === "" ? null : Number(slIn),
+            target: tgtIn.trim() === "" ? null : Number(tgtIn),
+          });
+          showTradeMsg(`Updated SL/Target for ${rule.tradingsymbol}.`);
+        } else if (exitRuleBtn) {
+          const rule = (executorStatus?.conditional?.rules || []).find((r) => r.id === exitRuleBtn.dataset.exitRule);
+          const lbl = rule ? `${rule.side === "SELL" ? "BUY to cover" : "SELL to exit"} ${rule.quantity} × ${rule.tradingsymbol}` : "exit this live position";
+          if (!window.confirm(`Send LIVE marketable LIMIT order to ${lbl} on Kite now?`)) return;
+          await postOrderAction("./orders/conditional/exit", { id: exitRuleBtn.dataset.exitRule });
+          showTradeMsg("🔴 Live exit order submitted to Kite.");
+        }
+      } catch (err) {
+        showTradeMsg(err.message, true);
+      } finally {
+        formBusy = false;
+      }
+    });
+    function onLoadStrikeClick(e) {
+      const btn = e.target.closest("button[data-load-strike]");
+      if (!btn) return;
+      const s = findLoadedStrike(Number(btn.dataset.loadStrike), btn.dataset.loadSide);
+      if (!s) return;
+      prefillTradeForm(s);
+      showTradeMsg(`Loaded ${s.displayName} into Conditional Buy/Sell panel (BO > ₹${fmt(s.optionBreakoutPrice, 1)} · SL ₹${fmt(s.optionStopLossPrice, 1)}).`);
+      $("trade-panel").scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+    $("puts-body").addEventListener("click", onLoadStrikeClick);
+    $("calls-body").addEventListener("click", onLoadStrikeClick);
     $("date-select").addEventListener("change", (e) => {
       activeDate = e.target.value || "live";
       syncUrl();
@@ -1045,6 +1740,8 @@
     applySimpleMode(localStorage.getItem(SIMPLE_KEY) === "1");
     syncSwitcher();
     updateAutoStatus();
+    fetchOrderStatus();
+    startOrderStream();
     load(false);
     loadBacktest(false);
   </script>

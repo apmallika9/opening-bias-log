@@ -50,6 +50,8 @@ let queue = Promise.resolve();
 let proxyFetchPromise = null;
 let afterLiveOrderHook = null;
 let positionStatusProvider = null;
+let conditionalStatusProvider = null;
+let conditionalHooks = { onLiveConfirmed: null, onStagedDismissed: null };
 
 function defaultState() {
   return {
@@ -419,7 +421,16 @@ async function quoteFor(instrumentKey) {
 }
 
 // Builds an order for one NIFTY option contract on the nearest weekly expiry.
-async function buildContractOrder({ side = "BUY", optionType, strike, lots, trigger }) {
+async function buildContractOrder({
+  side = "BUY",
+  optionType,
+  strike,
+  lots,
+  trigger,
+  customStopLoss = null,
+  customTarget = null,
+  conditionalRuleId = null,
+}) {
   const session = await getKiteSession();
   const instruments = await loadNfoInstruments(session);
   const expiry = nearestExpiry(instruments, UNDERLYING, istDateString());
@@ -438,12 +449,15 @@ async function buildContractOrder({ side = "BUY", optionType, strike, lots, trig
   const lotSize = Number(contract.lot_size) || 0;
   if (!lotSize) throw new Error(`No lot size for ${contract.tradingsymbol}`);
   const tickSize = Number(contract.tick_size) || 0.05;
+  const slNum = Number(customStopLoss);
+  const tgtNum = Number(customTarget);
   return {
     id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
     side,
     trigger,
     tradingsymbol: contract.tradingsymbol,
     instrumentKey: key,
+    instrumentToken: Number(contract.instrument_token) || 0,
     optionType,
     strike,
     expiry,
@@ -454,6 +468,9 @@ async function buildContractOrder({ side = "BUY", optionType, strike, lots, trig
     ltp,
     limitPrice: liveLimitPrice(side, ltp, tickSize),
     book: topOfBook(quote),
+    customStopLoss: Number.isFinite(slNum) && slNum > 0 ? roundToTick(slNum, tickSize) : null,
+    customTarget: Number.isFinite(tgtNum) && tgtNum > 0 ? roundToTick(tgtNum, tickSize) : null,
+    conditionalRuleId: conditionalRuleId || null,
     createdAtMs: Date.now(),
     createdIst: istTime(),
   };
@@ -605,18 +622,24 @@ async function simulatePaperEntry(order, why) {
       `${orderLine(order)} · limit ${fmtNum(base.limitEntryPrice)}`,
       esc(missReason),
     ]);
-    return;
+    return { outcome: "PAPER_MISSED", missReason };
   }
 
   const entryFillPrice = round2(fillPrice);
   // Stop and target are expressed on the mark price: a long exits when the bid moves
   // down to the stop or up to the target; a short exits when the ask moves up to the stop or down to the target.
-  const stopLoss = short
+  const defaultSl = short
     ? roundToTick(entryFillPrice * (1 + state.stopLossPct / 100), order.tickSize)
     : Math.max(0.05, roundToTick(entryFillPrice * (1 - state.stopLossPct / 100), order.tickSize));
-  const target = short
+  const defaultTarget = short
     ? Math.max(0.05, roundToTick(entryFillPrice * (1 - Math.min(state.targetPct, TARGET_CAP_PCT) / 100), order.tickSize))
     : roundToTick(entryFillPrice * (1 + state.targetPct / 100), order.tickSize);
+  const validCustomSl = order.customStopLoss > 0
+    && (short ? order.customStopLoss > entryFillPrice : order.customStopLoss < entryFillPrice);
+  const validCustomTarget = order.customTarget > 0
+    && (short ? order.customTarget < entryFillPrice : order.customTarget > entryFillPrice);
+  const stopLoss = validCustomSl ? order.customStopLoss : defaultSl;
+  const target = validCustomTarget ? order.customTarget : defaultTarget;
   const trade = {
     ...base,
     status: "OPEN",
@@ -625,6 +648,7 @@ async function simulatePaperEntry(order, why) {
     targetPct: state.targetPct,
     stopLoss,
     target,
+    conditionalRuleId: order.conditionalRuleId || null,
   };
   trade.live = livePnl(trade, short ? (book.bestAsk || entryFillPrice) : (book.bestBid || entryFillPrice));
   paper.trades.unshift(trade);
@@ -638,6 +662,7 @@ async function simulatePaperEntry(order, why) {
     `SL ${fmtNum(trade.stopLoss)} · Target ${fmtNum(trade.target)} · est. charges ₹${fmtNum(trade.estimatedCharges, 0)}`,
     `Paper fills today: ${paperFillsToday()}/${state.maxOrdersPerDay}`,
   ]);
+  return { outcome: "PAPER_OPEN", trade };
 }
 
 // `mark` is the bid for a long and the ask for a short; exits slip against us by EXIT_SLIPPAGE.
@@ -753,6 +778,8 @@ export function getExecutorStatus() {
     : state.stagedOrder;
   let positions = null;
   try { positions = positionStatusProvider?.() ?? null; } catch { positions = null; }
+  let conditional = null;
+  try { conditional = conditionalStatusProvider?.() ?? null; } catch { conditional = null; }
   return {
     mode: state.mode,
     executionStyle: state.executionStyle,
@@ -761,6 +788,7 @@ export function getExecutorStatus() {
     autoExitOnTargetEnv: process.env.AUTO_EXIT_ON_TARGET === "true",
     opsGuard: opsGuardStatus(),
     positions,
+    conditional,
     dateIst: state.dateIst,
     ordersPlacedToday: state.ordersPlacedToday,
     paperOrdersToday: paperFillsToday(),
@@ -858,6 +886,14 @@ export function setPositionStatusProvider(fn) {
   positionStatusProvider = fn;
 }
 
+export function setConditionalStatusProvider(fn) {
+  conditionalStatusProvider = fn;
+}
+
+export function setConditionalHooks(hooks) {
+  conditionalHooks = { ...conditionalHooks, ...(hooks || {}) };
+}
+
 export function notifyExecutorListeners() {
   emit();
 }
@@ -914,9 +950,11 @@ export function setExecutorSettings({
 }
 
 export function cancelStagedOrder() {
-  if (state.stagedOrder) {
-    pushHistory({ ...state.stagedOrder, status: "DISCARDED", timeIst: istTime(), at: new Date().toISOString() });
+  const prev = state.stagedOrder;
+  if (prev) {
+    pushHistory({ ...prev, status: "DISCARDED", timeIst: istTime(), at: new Date().toISOString() });
     state.stagedOrder = null;
+    try { conditionalHooks.onStagedDismissed?.({ staged: prev, reason: "DISCARDED" }); } catch { /* ignore */ }
   }
   notify();
   return getExecutorStatus();
@@ -985,26 +1023,35 @@ export function onLevelCross({ side, level, spot }) {
   });
 }
 
-// LIVE + AUTO: MIS LIMIT buy at best ask + 3, sent at once through the OPS guard and static-IP proxy.
+// LIVE + AUTO: MIS LIMIT at best ask + 3 (BUY) or best bid - 3 (SELL), through the OPS guard and static-IP proxy.
 // Runs inside serial(); daily limit and order window were checked by the caller.
 async function fireAutoLiveEntry(order, why) {
   const { book, ...liveOrder } = order;
+  const side = order.side === "SELL" ? "SELL" : "BUY";
+  const isSell = side === "SELL";
   const at = () => new Date().toISOString();
   const skip = async (reason) => {
-    pushHistory({ ...liveOrder, status: "AUTO_SKIPPED", error: reason, timeIst: istTime(), at: at() });
+    pushHistory({ ...liveOrder, side, status: "AUTO_SKIPPED", error: reason, timeIst: istTime(), at: at() });
     notify();
     await telegram(["<b>⏭️ AUTO ENTRY SKIPPED</b>", why, orderLine(order), esc(reason)]);
+    return { outcome: "AUTO_SKIPPED", error: reason };
   };
-  const ask = Number(book?.bestAsk) || 0;
-  if (!(ask > 0)) return skip("No best ask in the order book; not firing blind");
-  const spreadPct = order.ltp > 0 ? ((ask - order.ltp) / order.ltp) * 100 : 0;
+  const refPrice = isSell ? (Number(book?.bestBid) || 0) : (Number(book?.bestAsk) || 0);
+  const bookLabel = isSell ? "best bid" : "best ask";
+  if (!(refPrice > 0)) return skip(`No ${bookLabel} in the order book; not firing blind`);
+  const spreadPct = order.ltp > 0
+    ? ((isSell ? order.ltp - refPrice : refPrice - order.ltp) / order.ltp) * 100
+    : 0;
   if (spreadPct > AUTO_MAX_SPREAD_PCT) {
-    return skip(`Ask ${fmtNum(ask)} is ${spreadPct.toFixed(1)}% above LTP ${fmtNum(order.ltp)}; book too thin`);
+    return skip(`${bookLabel} ${fmtNum(refPrice)} is ${spreadPct.toFixed(1)}% off LTP ${fmtNum(order.ltp)}; book too thin`);
   }
   const gap = Date.now() - state.lastOrderAtMs;
   if (gap < MIN_ORDER_GAP_MS) await sleep(MIN_ORDER_GAP_MS - gap);
 
-  const live = { ...liveOrder, side: "BUY", bestAsk: ask, limitPrice: roundUpToTick(ask + AUTO_ASK_BUFFER, order.tickSize) };
+  const limitPrice = isSell
+    ? Math.max(order.tickSize, roundToTick(refPrice - AUTO_ASK_BUFFER, order.tickSize))
+    : roundUpToTick(refPrice + AUTO_ASK_BUFFER, order.tickSize);
+  const live = { ...liveOrder, side, bestAsk: book?.bestAsk || 0, bestBid: book?.bestBid || 0, limitPrice };
   state.lastOrderAtMs = Date.now();
   try {
     const session = await getKiteSession();
@@ -1013,24 +1060,117 @@ async function fireAutoLiveEntry(order, why) {
     pushHistory({ ...live, status: "LIVE_PLACED", executionStyle: "AUTO", orderId, timeIst: istTime(), at: at() });
     notify();
     afterLiveOrder();
-    console.log(`AUTO live entry placed: ${live.tradingsymbol} x${live.quantity} @ ${live.limitPrice} · order ${orderId}`);
+    console.log(`AUTO live entry placed: ${side} ${live.tradingsymbol} x${live.quantity} @ ${live.limitPrice} · order ${orderId}`);
     await telegram([
-      `<b>🤖 AUTO LIVE ENTRY EXECUTED: ${esc(live.tradingsymbol)} @ ₹${fmtNum(live.limitPrice)} | Order ID #${esc(orderId)}</b>`,
+      `<b>🤖 AUTO LIVE ENTRY EXECUTED: ${side} ${esc(live.tradingsymbol)} @ ₹${fmtNum(live.limitPrice)} | Order ID #${esc(orderId)}</b>`,
       why,
-      `${orderLine(live)} · MIS LIMIT ${fmtNum(live.limitPrice)} (ask ${fmtNum(ask)} + ${AUTO_ASK_BUFFER})`,
+      `${orderLine(live)} · MIS LIMIT ${fmtNum(live.limitPrice)} (${isSell ? `bid ${fmtNum(refPrice)} − ${AUTO_ASK_BUFFER}` : `ask ${fmtNum(refPrice)} + ${AUTO_ASK_BUFFER}`})`,
+      ...(live.customStopLoss || live.customTarget
+        ? [`Auto-Exit Watch: SL ${live.customStopLoss ? `₹${fmtNum(live.customStopLoss)}` : "off"} · Target ${live.customTarget ? `₹${fmtNum(live.customTarget)}` : "off"}`]
+        : []),
       `Static IP proxy: ${proxyConfig() ? "on" : "off"} · Live orders today: ${state.ordersPlacedToday}/${state.maxOrdersPerDay}`,
       `🔗 <a href="${esc(watchUrl())}">Live Watch</a>`,
     ]);
+    return { outcome: "LIVE_PLACED", orderId, order: live, fillEstimate: refPrice };
   } catch (err) {
     pushHistory({ ...live, status: "LIVE_REJECTED", executionStyle: "AUTO", error: err.message, timeIst: istTime(), at: at() });
     notify();
     await telegram(["<b>❌ AUTO LIVE ENTRY FAILED</b>", why, orderLine(live), esc(err.message)]);
+    return { outcome: "LIVE_REJECTED", error: err.message };
   }
+}
+
+// Called by conditional-orders.js when an armed NIFTY option price condition crosses during 09:15–15:15 IST.
+export function executeConditionalEntry({
+  side = "BUY",
+  optionType,
+  strike,
+  lots,
+  stopLoss = null,
+  target = null,
+  triggerPrice,
+  operator = ">=",
+  ltpAtTrigger,
+  ruleId,
+}) {
+  return serial(async () => {
+    rollDay();
+    if (!inOrderWindow()) return { outcome: "SKIPPED", error: "Outside 09:15–15:15 IST order window" };
+    const action = String(side || "BUY").toUpperCase();
+    const type = String(optionType || "").toUpperCase();
+    const k = Number(strike);
+    const qty = Math.round(Number(lots ?? state.defaultLots));
+    if (action !== "BUY" && action !== "SELL") return { outcome: "SKIPPED", error: "Invalid side" };
+    if (type !== "CE" && type !== "PE") return { outcome: "SKIPPED", error: "Invalid optionType" };
+    if (!(k > 0) || k % STRIKE_STEP !== 0) return { outcome: "SKIPPED", error: "Invalid NIFTY strike" };
+    if (!(qty >= 1 && qty <= HARD_MAX_LOTS)) return { outcome: "SKIPPED", error: `Lots must be 1–${HARD_MAX_LOTS}` };
+
+    const isLive = state.mode === "LIVE";
+    if (isLive) {
+      if (state.ordersPlacedToday >= state.maxOrdersPerDay) {
+        return { outcome: "SKIPPED", error: `Daily live order limit reached (${state.ordersPlacedToday}/${state.maxOrdersPerDay})` };
+      }
+      if (state.executionStyle !== "AUTO" && state.stagedOrder && Date.now() <= state.stagedOrder.expiresAtMs) {
+        return { outcome: "SKIPPED", error: "Another live order is already staged awaiting confirm" };
+      }
+    } else {
+      if (openPaperTrade()) return { outcome: "SKIPPED", error: "A paper trade is already open; close it first" };
+      if (paperFillsToday() >= state.maxOrdersPerDay) {
+        return { outcome: "SKIPPED", error: `Daily paper order limit reached (${paperFillsToday()}/${state.maxOrdersPerDay})` };
+      }
+    }
+
+    let order;
+    try {
+      order = await buildContractOrder({
+        side: action,
+        optionType: type,
+        strike: k,
+        lots: qty,
+        customStopLoss: stopLoss,
+        customTarget: target,
+        conditionalRuleId: ruleId,
+        trigger: { side: "CONDITIONAL", operator, level: triggerPrice, ltpAtTrigger, event: "option_price_trigger", ruleId },
+      });
+    } catch (err) {
+      pushHistory({ type: "ERROR", mode: state.mode, error: err.message, timeIst: istTime(), at: new Date().toISOString() });
+      notify();
+      return { outcome: "FAILED", error: err.message };
+    }
+
+    const opWord = operator === "<=" ? "≤" : "≥";
+    const why = `Conditional ${action} triggered: NIFTY ${k} ${type} LTP ₹${fmtNum(ltpAtTrigger || order.ltp)} ${opWord} ₹${fmtNum(triggerPrice)}`;
+
+    if (!isLive) {
+      const res = await simulatePaperEntry(order, why);
+      return { ...res, mode: "PAPER", order };
+    }
+
+    if (state.executionStyle === "AUTO") {
+      const res = await fireAutoLiveEntry(order, why);
+      return { ...res, mode: "LIVE", executionStyle: "AUTO" };
+    }
+
+    const { book, ...liveOrder } = order;
+    state.stagedOrder = { ...liveOrder, mode: "LIVE", status: "STAGED_AWAITING_CONFIRM", expiresAtMs: Date.now() + STAGE_TTL_MS };
+    notify();
+    await telegram([
+      "<b>🎯 CONDITIONAL LIVE ORDER STAGED — AWAITING CONFIRM</b>",
+      why,
+      `${orderLine(order)} · LIMIT ${fmtNum(order.limitPrice)} (LTP ${fmtNum(order.ltp)})`,
+      ...(order.customStopLoss || order.customTarget
+        ? [`Planned Exit Watch: SL ${order.customStopLoss ? `₹${fmtNum(order.customStopLoss)}` : "off"} · Target ${order.customTarget ? `₹${fmtNum(order.customTarget)}` : "off"}`]
+        : []),
+      `Expires in ${STAGE_TTL_MS / 60000} min. Nothing is sent to Kite until you confirm.`,
+      `🔗 <a href="${esc(watchUrl())}">Review &amp; Confirm</a>`,
+    ]);
+    return { outcome: "STAGED", mode: "LIVE", executionStyle: "CONFIRM", stagedOrderId: liveOrder.id, order: liveOrder };
+  });
 }
 
 // Manual order from the dashboard. PAPER fills right away; LIVE only stages, same as a level cross.
 // Errors are thrown (not swallowed) so the UI can show them.
-export function placeManualOrder({ side, optionType, strike, lots }) {
+export function placeManualOrder({ side, optionType, strike, lots, stopLoss = null, target = null }) {
   return serial(async () => {
     rollDay();
     const action = String(side || "").toUpperCase();
@@ -1059,6 +1199,8 @@ export function placeManualOrder({ side, optionType, strike, lots }) {
       optionType: type,
       strike: k,
       lots: qty,
+      customStopLoss: stopLoss,
+      customTarget: target,
       trigger: { side: "MANUAL", level: null, spot: null, event: "manual" },
     });
     const why = `Manual ${action} ${type} ${k} from the dashboard`;
@@ -1075,8 +1217,11 @@ export function placeManualOrder({ side, optionType, strike, lots }) {
       "<b>⚠️ LIVE ORDER STAGED — AWAITING YOUR CONFIRM</b>",
       why,
       `${orderLine(order)} · LIMIT ${fmtNum(order.limitPrice)} (LTP ${fmtNum(order.ltp)})`,
+      ...(order.customStopLoss || order.customTarget
+        ? [`Planned Auto-Exit Watch: SL ${order.customStopLoss ? `₹${fmtNum(order.customStopLoss)}` : "off"} · Target ${order.customTarget ? `₹${fmtNum(order.customTarget)}` : "off"}`]
+        : []),
       ...(action === "SELL"
-        ? ["Short option: loss is not capped and no automatic stop-loss runs in LIVE. Margin is required."]
+        ? ["Short option: loss is not capped. Margin is required."]
         : []),
       `Expires in ${STAGE_TTL_MS / 60000} min. Nothing is sent to Kite until you confirm.`,
       `🔗 <a href="${esc(watchUrl())}">Review &amp; Confirm</a>`,
@@ -1094,6 +1239,7 @@ export function confirmStagedOrder(id) {
     if (Date.now() > staged.expiresAtMs) {
       pushHistory({ ...staged, status: "EXPIRED", timeIst: istTime(), at: new Date().toISOString() });
       state.stagedOrder = null;
+      try { conditionalHooks.onStagedDismissed?.({ staged, reason: "EXPIRED" }); } catch { /* ignore */ }
       notify();
       throw new Error("Staged order expired");
     }
@@ -1124,17 +1270,26 @@ export function confirmStagedOrder(id) {
       const orderId = await placeKiteOrder(session, order);
       state.ordersPlacedToday += 1;
       pushHistory({ ...order, status: "LIVE_PLACED", orderId, timeIst: istTime(), at: new Date().toISOString() });
+      try {
+        conditionalHooks.onLiveConfirmed?.({ order, orderId, fillEstimate: ltp });
+      } catch (err) {
+        console.warn(`Conditional live fill hook failed: ${err.message}`);
+      }
       notify();
       afterLiveOrder();
       await telegram([
         "<b>✅ LIVE ORDER PLACED</b>",
         `${orderLine(order)} · LIMIT ${fmtNum(order.limitPrice)} · MIS`,
+        ...(order.customStopLoss || order.customTarget
+          ? [`Auto-Exit Watch Armed: SL ${order.customStopLoss ? `₹${fmtNum(order.customStopLoss)}` : "off"} · Target ${order.customTarget ? `₹${fmtNum(order.customTarget)}` : "off"}`]
+          : []),
         `Kite order id ${esc(orderId)}`,
         `Live orders today: ${state.ordersPlacedToday}/${state.maxOrdersPerDay}`,
       ]);
       return getExecutorStatus();
     } catch (err) {
       pushHistory({ ...order, status: "LIVE_REJECTED", error: err.message, timeIst: istTime(), at: new Date().toISOString() });
+      try { conditionalHooks.onStagedDismissed?.({ staged: order, reason: "FAILED", error: err.message }); } catch { /* ignore */ }
       notify();
       await telegram(["<b>❌ LIVE ORDER FAILED</b>", orderLine(order), esc(err.message)]);
       throw err;

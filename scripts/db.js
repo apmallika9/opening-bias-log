@@ -145,6 +145,16 @@ CREATE TABLE IF NOT EXISTS option_bhavcopy (
   PRIMARY KEY (date_ist, symbol, expiry, strike, opt_type)
 );
 CREATE INDEX IF NOT EXISTS idx_option_bhavcopy_lookup ON option_bhavcopy (date_ist, symbol, expiry);
+
+CREATE TABLE IF NOT EXISTS conditional_orders (
+  id TEXT PRIMARY KEY,
+  date_ist TEXT,
+  status TEXT,
+  mode_armed TEXT,
+  payload_json TEXT,
+  updated_at_ist TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_conditional_orders_date ON conditional_orders (date_ist, status);
 `;
 
 let db = null;
@@ -760,6 +770,47 @@ export function deleteJournal(id) {
   return db.prepare("DELETE FROM journal_logs WHERE id = ?").run(String(id)).changes;
 }
 
+/* ---------- conditional_orders ---------- */
+
+export function upsertConditionalOrder(rule) {
+  if (!getDb() || !rule?.id) return false;
+  db.prepare(`
+    INSERT INTO conditional_orders (id, date_ist, status, mode_armed, payload_json, updated_at_ist)
+    VALUES (@id, @date_ist, @status, @mode_armed, @payload_json, @updated_at_ist)
+    ON CONFLICT(id) DO UPDATE SET
+      date_ist = excluded.date_ist,
+      status = excluded.status,
+      mode_armed = excluded.mode_armed,
+      payload_json = excluded.payload_json,
+      updated_at_ist = excluded.updated_at_ist
+  `).run({
+    id: String(rule.id),
+    date_ist: String(rule.sessionDateIst || rule.dateIst || ""),
+    status: String(rule.status || "ARMED"),
+    mode_armed: String(rule.modeArmed || "PAPER"),
+    payload_json: JSON.stringify(rule),
+    updated_at_ist: istStamp(),
+  });
+  return true;
+}
+
+export function loadConditionalOrders(limit = 50) {
+  if (!getDb()) return [];
+  const rows = db.prepare(`
+    SELECT payload_json FROM conditional_orders
+    ORDER BY updated_at_ist DESC
+    LIMIT ?
+  `).all(Number(limit) || 50);
+  const out = [];
+  for (const r of rows) {
+    try {
+      const parsed = JSON.parse(r.payload_json);
+      if (parsed && parsed.id) out.push(parsed);
+    } catch { /* skip corrupt row */ }
+  }
+  return out;
+}
+
 /* ---------- stats ---------- */
 
 export function getDbStats() {
@@ -783,6 +834,7 @@ export function getDbStats() {
       eod_factors: count("eod_factors"),
       option_daily_levels: count("option_daily_levels"),
       option_bhavcopy: count("option_bhavcopy"),
+      conditional_orders: count("conditional_orders"),
     },
     legacyImportAt: getMeta("legacy_import_done"),
   };

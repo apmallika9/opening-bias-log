@@ -32,6 +32,14 @@ import {
   setMode,
 } from "./order-executor.js";
 import { startPositionWatcher } from "./position-watcher.js";
+import {
+  armConditionalOrder,
+  cancelConditionalOrder,
+  exitConditionalPositionNow,
+  getConditionalStatus,
+  startConditionalWatcher,
+  updateConditionalExitLevels,
+} from "./conditional-orders.js";
 import { getSignalPerformance, normalizeIndexFilter, signalCsvLines } from "./signal-tracker.js";
 import { deleteJournal, getDb, getDbStats, listJournal, upsertJournal } from "./db.js";
 import { simulateDay } from "./simulate-day.js";
@@ -151,6 +159,10 @@ const WATCHER_ACTIONS = {
   "/orders/cancel": () => { cancelStagedOrder(); return getWatcherStatus(); },
   "/orders/close-paper": async () => { await closePaperTradeNow(); return getWatcherStatus(); },
   "/orders/manual": async (body) => { await placeManualOrder(body); return getWatcherStatus(); },
+  "/orders/conditional/arm": async (body) => { await armConditionalOrder(body); return getWatcherStatus(); },
+  "/orders/conditional/cancel": (body) => { cancelConditionalOrder(body.id); return getWatcherStatus(); },
+  "/orders/conditional/update": (body) => { updateConditionalExitLevels(body.id, body); return getWatcherStatus(); },
+  "/orders/conditional/exit": async (body) => { await exitConditionalPositionNow(body.id); return getWatcherStatus(); },
 };
 
 // Spot for the option picker: the live tick when present, otherwise the last feed spot.
@@ -199,6 +211,11 @@ const server = http.createServer(async (req, res) => {
 
   if (req.method === "GET" && url.pathname === "/orders/status") {
     send(res, 200, getExecutorStatus());
+    return;
+  }
+
+  if (req.method === "GET" && url.pathname === "/orders/conditional") {
+    send(res, 200, getConditionalStatus());
     return;
   }
 
@@ -416,5 +433,6 @@ server.listen(PORT, () => {
   getDb();
   startWsWatcher();
   startPositionWatcher();
+  startConditionalWatcher();
   startOptionLadders();
 });
