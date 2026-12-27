@@ -174,6 +174,24 @@
     .qc-pill.ce { background: #10b981; color: #fff; }
     .qc-pill.wait { background: #f59e0b; color: #0f172a; }
     .qc-pill.avoid { background: #475569; color: #fff; }
+    .setup-grade {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-size: 0.74rem;
+      font-weight: 900;
+      letter-spacing: 0.03em;
+      text-transform: uppercase;
+    }
+    .setup-grade.aplus { background: linear-gradient(135deg, #ff6a00, #f59e0b); color: #0f172a; box-shadow: 0 0 12px rgba(255, 106, 0, 0.35); }
+    .setup-grade.strong { background: rgba(16, 185, 129, 0.2); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.55); }
+    .setup-grade.dir { background: rgba(59, 130, 246, 0.18); color: #60a5fa; border: 1px solid rgba(59, 130, 246, 0.45); }
+    .setup-grade.expiry { background: rgba(245, 158, 11, 0.2); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.55); }
+    body.light .setup-grade.strong { color: #047857; }
+    body.light .setup-grade.dir { color: #1d4ed8; }
+    body.light .setup-grade.expiry { color: #b45309; }
     .qc-meta { font-size: 0.86rem; font-weight: 600; color: var(--muted); }
     .qc-right { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
     .auto-badge {
@@ -719,42 +737,66 @@
       return Boolean(s && s.strikeEdgeScore >= 55 && !String(s.writerStatus || "").includes("Heavy Writing"));
     }
 
+    function classifyBigMoveSetup(s, regime = data?.regime, indexKey = activeIndex, isExpiry = Boolean(data?.isExpiryDay)) {
+      const absScore = Math.abs(Number(regime?.score) || 0);
+      if (absScore < 25) {
+        return { tier: "NEUTRAL", badgeHtml: "", note: "Neutral regime (|score| < 25) — skip chop" };
+      }
+      const isItm = s && (s.shortType === "ITM" || /ITM/i.test(s.moneyness || ""));
+      const affordable = indexKey !== "NIFTY" || !(Number(s?.optionBreakoutPrice) > 260);
+      const expiryPill = isExpiry
+        ? ` <span class="setup-grade expiry" title="Expiry day gamma: book +25%–50% intraday, do not hold to 3:30 PM">⚡ Expiry · Book Intraday</span>`
+        : "";
+      if (absScore >= 50 && isItm && affordable) {
+        return {
+          tier: "A+",
+          badgeHtml: `<span class="setup-grade aplus" title="Strong Regime |Score| ≥ 50 + ITM + Affordable Premium (60D NIFTY: 91% W, 7/8 doubles, +112% avg peak)">🔥 A+ Big-Move Setup</span>${expiryPill}`,
+          note: "Strong regime + ITM + clean premium",
+        };
+      }
+      if (absScore >= 50) {
+        return {
+          tier: "A-",
+          badgeHtml: `<span class="setup-grade strong" title="Strong Regime |Score| ≥ 50 (60D NIFTY: 93% W, +96% avg peak)">⚡ Strong Regime (|${absScore}|)</span>${expiryPill}`,
+          note: "Strong directional regime",
+        };
+      }
+      return {
+        tier: "B+",
+        badgeHtml: `<span class="setup-grade dir" title="Directional Regime |Score| 25–49 (60D NIFTY: 100% W, +47% avg peak)">✅ Directional (|${absScore}|)</span>${expiryPill}`,
+        note: "Moderate directional regime",
+      };
+    }
+
     function renderQuickCall() {
       const el = $("quick-call");
       const picks = data?.topPicks || [];
       const marketOpen = isMarketHoursIst() && activeDate === "live";
+      const regimeScore = Number(data?.regime?.score) || 0;
+      const isNeutralRegime = Math.abs(regimeScore) < 25 || data?.alignedSide === "BOTH";
       let cls = "avoid";
       let lineHtml = `<span class="qc-pill avoid">⛔ NO TRADE</span><span>No clean strike setup right now</span>`;
 
-      if (data.alignedSide === "BOTH" && picks.length >= 2) {
-        const [pe, ce] = picks;
-        const peLive = isCleanPick(pe) && pe.ltp >= pe.optionBreakoutPrice;
-        const ceLive = isCleanPick(ce) && ce.ltp >= ce.optionBreakoutPrice;
-        if (peLive && !ceLive) {
-          cls = "buy-pe";
-          lineHtml = `<span class="qc-pill pe">🔴 BUY PE</span><span>${escapeHtml(pe.displayName)}</span><span class="qc-meta">@ ${fmtRs(pe.ltp, 1)} · SL ${fmtRs(pe.optionStopLossPrice, 1)} · Target ${fmtRs(pe.ltp * 1.25, 1)}+</span>`;
-        } else if (ceLive && !peLive) {
-          cls = "buy-ce";
-          lineHtml = `<span class="qc-pill ce">🟢 BUY CE</span><span>${escapeHtml(ce.displayName)}</span><span class="qc-meta">@ ${fmtRs(ce.ltp, 1)} · SL ${fmtRs(ce.optionStopLossPrice, 1)} · Target ${fmtRs(ce.ltp * 1.25, 1)}+</span>`;
-        } else {
-          cls = "wait";
-          lineHtml = `<span class="qc-pill wait">🟡 WAIT</span><span>BUY PE: ${escapeHtml(pe.displayName)} &gt; ${fmtRs(pe.optionBreakoutPrice, 1)}</span><span class="qc-meta">|</span><span>BUY CE: ${escapeHtml(ce.displayName)} &gt; ${fmtRs(ce.optionBreakoutPrice, 1)}</span>`;
-        }
+      if (isNeutralRegime) {
+        cls = "avoid";
+        const scoreStr = `${regimeScore > 0 ? "+" : ""}${regimeScore}`;
+        lineHtml = `<span class="qc-pill avoid">⛔ NO TRADE</span><span>Neutral Regime (Score ${escapeHtml(scoreStr)})</span><span class="qc-meta">Requires |Score| ≥ 25 — 60D backtest lost on Neutral days across all 3 indices (skip chop)</span>`;
       } else if (picks[0]) {
         const s = picks[0];
         const isPe = s.side === "PE";
         const actionWord = isPe ? "BUY PE" : "BUY CE";
         const icon = isPe ? "🔴" : "🟢";
+        const grade = classifyBigMoveSetup(s);
         if (!isCleanPick(s)) {
           cls = "avoid";
           lineHtml = `<span class="qc-pill avoid">⛔ NO TRADE</span><span>Skip ${escapeHtml(s.displayName)}</span><span class="qc-meta">(${escapeHtml(s.badge)} · ${escapeHtml(s.writerStatus)} · Score ${s.strikeEdgeScore}/100)</span>`;
         } else if (s.ltp >= s.optionBreakoutPrice) {
           cls = isPe ? "buy-pe" : "buy-ce";
-          lineHtml = `<span class="qc-pill ${isPe ? "pe" : "ce"}">${icon} ${actionWord}</span><span>${escapeHtml(s.displayName)}</span><span class="qc-meta">@ ${fmtRs(s.ltp, 1)} · SL ${fmtRs(s.optionStopLossPrice, 1)} · Book/Trail ${fmtRs(s.ltp * 1.25, 1)}+</span>`;
+          lineHtml = `<span class="qc-pill ${isPe ? "pe" : "ce"}">${icon} ${actionWord}</span><span>${escapeHtml(s.displayName)}</span>${grade.badgeHtml}<span class="qc-meta">@ ${fmtRs(s.ltp, 1)} · SL ${fmtRs(s.optionStopLossPrice, 1)} · Book/Trail ${fmtRs(s.ltp * 1.25, 1)}+</span>`;
         } else {
           cls = "wait";
           const prefix = marketOpen ? "WAIT" : "NEXT SESSION";
-          lineHtml = `<span class="qc-pill wait">⏳ ${prefix}</span><span>${actionWord}: ${escapeHtml(s.displayName)}</span><span class="qc-meta">only above <strong>${fmtRs(s.optionBreakoutPrice, 1)}</strong> (Now ${fmtRs(s.ltp, 1)} · SL ${fmtRs(s.optionStopLossPrice, 1)})</span>`;
+          lineHtml = `<span class="qc-pill wait">⏳ ${prefix}</span><span>${actionWord}: ${escapeHtml(s.displayName)}</span>${grade.badgeHtml}<span class="qc-meta">only above <strong>${fmtRs(s.optionBreakoutPrice, 1)}</strong> (Now ${fmtRs(s.ltp, 1)} · SL ${fmtRs(s.optionStopLossPrice, 1)})</span>`;
         }
       }
 
@@ -825,6 +867,7 @@
       if (!s) return `<div class="hero"><div class="empty">No candidate strike available.</div></div>`;
       const p = s.pillars;
       const sideCls = s.side === "PE" ? "pe" : "ce";
+      const grade = classifyBigMoveSetup(s);
       const payoffStr = s.avgPayoffPerSignal !== null
         ? `${signed(s.avgPayoffPerSignal, 1)} pts`
         : "No history yet";
@@ -840,6 +883,7 @@
                 <span>${escapeHtml(s.displayName)}</span>
                 <span class="verdict ${s.badgeTone}">${escapeHtml(s.badge)}</span>
                 <span class="m-badge ${moneynessCls(s.shortType)}">${escapeHtml(s.moneyness)}</span>
+                ${grade.badgeHtml}
               </div>
               <div class="hero-sym">${escapeHtml(s.tradingsymbol)} · Expiry ${escapeHtml(s.expiry)} · ${escapeHtml(s.chartStatus)}</div>
             </div>
@@ -1399,12 +1443,25 @@
         return;
       }
       const s = backtestData.summary;
+      const dirTriggered = backtestData.rows.filter((r) => r.available && r.actual?.available && r.actual.triggered && Math.abs(Number(r.regimeScore) || 0) >= 25);
+      const dirWins = dirTriggered.filter((r) => r.actual.outcome === "WIN").length;
+      const dirNetPts = dirTriggered.reduce((acc, r) => acc + (Number(r.actual.closePnlPts) || 0), 0);
+      const dirWr = dirTriggered.length ? Math.round((dirWins / dirTriggered.length) * 100) : null;
+      const strongTriggered = dirTriggered.filter((r) => Math.abs(Number(r.regimeScore) || 0) >= 50);
+      const strongWins = strongTriggered.filter((r) => r.actual.outcome === "WIN").length;
+      const strongAvgPeak = strongTriggered.length
+        ? strongTriggered.reduce((acc, r) => acc + (Number(r.actual.peakGainPct) || 0), 0) / strongTriggered.length
+        : null;
+      const strongNetPts = strongTriggered.reduce((acc, r) => acc + (Number(r.actual.closePnlPts) || 0), 0);
+
       sumEl.innerHTML = `
         <div class="bt-kpi"><div class="bk-lbl">Sessions Tested</div><div class="bk-val">${s.sessions}</div></div>
         <div class="bt-kpi"><div class="bk-lbl">PDH Breakouts Triggered</div><div class="bk-val">${s.triggered} / ${s.sessions}</div></div>
-        <div class="bt-kpi"><div class="bk-lbl">Win Rate (Triggered)</div><div class="bk-val ${s.winRateOnTriggeredPct >= 50 ? "pos" : "warn"}">${s.winRateOnTriggeredPct !== null ? `${s.winRateOnTriggeredPct}%` : "—"} (${s.wins}W / ${s.losses}L)</div></div>
+        <div class="bt-kpi"><div class="bk-lbl">Win Rate (All Triggered)</div><div class="bk-val ${s.winRateOnTriggeredPct >= 50 ? "pos" : "warn"}">${s.winRateOnTriggeredPct !== null ? `${s.winRateOnTriggeredPct}%` : "—"} (${s.wins}W / ${s.losses}L)</div></div>
         <div class="bt-kpi"><div class="bk-lbl">Avg Peak Gain</div><div class="bk-val ${s.avgPeakGainPts >= 0 ? "pos" : "neg"}">${s.avgPeakGainPts !== null ? `${signed(s.avgPeakGainPts, 1)} pts (${signed(s.avgPeakGainPct, 1)}%)` : "—"}</div></div>
-        <div class="bt-kpi"><div class="bk-lbl">Net Close P&amp;L</div><div class="bk-val ${s.totalClosePnlPts >= 0 ? "pos" : "neg"}">${signed(s.totalClosePnlPts, 1)} pts</div></div>
+        <div class="bt-kpi"><div class="bk-lbl">Net Close P&amp;L (All)</div><div class="bk-val ${s.totalClosePnlPts >= 0 ? "pos" : "neg"}">${signed(s.totalClosePnlPts, 1)} pts</div></div>
+        <div class="bt-kpi" style="border-color:rgba(16,185,129,0.45)"><div class="bk-lbl">✅ Skip-Neutral (|Score| ≥ 25)</div><div class="bk-val ${dirNetPts >= 0 ? "pos" : "neg"}">${dirWr !== null ? `${dirWr}%` : "—"} (${dirWins}W/${dirTriggered.length - dirWins}L) · ${signed(dirNetPts, 1)} pts</div></div>
+        <div class="bt-kpi" style="border-color:rgba(255,106,0,0.55)"><div class="bk-lbl">🔥 Strong Regime (|Score| ≥ 50)</div><div class="bk-val ${strongNetPts >= 0 ? "pos" : "neg"}">${strongTriggered.length ? `${Math.round((strongWins / strongTriggered.length) * 100)}% W · +${fmt(strongAvgPeak, 0)}% peak · ${signed(strongNetPts, 1)} pts` : "—"}</div></div>
         <div class="bt-kpi"><div class="bk-lbl">Losses Skipped by PDH Filter</div><div class="bk-val pos">${s.savedByFilter} / ${s.noTrigger}</div></div>
       `;
 
@@ -1425,11 +1482,15 @@
           : `<span class="muted">Open→Close ${signed(a.openToClosePts, 1)}</span>
              <span class="subcell">${a.savedByFilter ? "Filter skipped loss" : "No PDH break"}</span>`;
         const altNote = r.altPick ? `<span class="subcell">Alt: ${escapeHtml(r.altPick.displayName)} (${escapeHtml(r.altPick.outcomeLabel)})</span>` : "";
+        const isAPlusRow = Math.abs(Number(r.regimeScore) || 0) >= 50
+          && /ITM/i.test(r.pickMoneyness || "")
+          && (activeIndex !== "NIFTY" || !(Number(r.breakoutPrice) > 260));
+        const aPlusTag = isAPlusRow ? ` <span class="setup-grade aplus" style="font-size:0.65rem;padding:1px 6px">🔥 A+</span>` : "";
         return `<tr class="clickable ${selCls}" data-date="${r.date}" title="Click to inspect all 10 strikes for ${r.date}">
           <td><strong>${escapeHtml(shortDate(r.date))}</strong><span class="subcell">Exp ${escapeHtml(r.expiry)}${r.isExpiryDay ? " ⚠️" : ""}</span></td>
           <td><span class="regime-pill ${r.regimeTone}" style="font-size:0.74rem;padding:2px 8px">${escapeHtml(r.regimeLabel)} (${r.regimeScore > 0 ? "+" : ""}${r.regimeScore})</span></td>
           <td class="num ${r.indexMovePct >= 0 ? "pos" : "neg"}">${signed(r.indexMovePct, 2)}%</td>
-          <td><strong>${escapeHtml(r.pickDisplay)}</strong><span class="subcell">${escapeHtml(r.pickMoneyness)} · Prior ₹${fmt(r.priorLtp, 1)} · ${escapeHtml(r.writerStatus)}</span>${altNote}</td>
+          <td><strong>${escapeHtml(r.pickDisplay)}</strong>${aPlusTag}<span class="subcell">${escapeHtml(r.pickMoneyness)} · Prior ₹${fmt(r.priorLtp, 1)} · ${escapeHtml(r.writerStatus)}</span>${altNote}</td>
           <td class="num"><span class="verdict ${r.pickBadgeTone}">${r.pickScore}/100</span></td>
           <td>BO &gt;<strong>${fmtRs(r.breakoutPrice, 1)}</strong><span class="subcell">SL &lt;${fmtRs(r.stopLossPrice, 1)}</span></td>
           <td>O ${fmt(a.nextOpen, 1)} · <strong class="pos">H ${fmt(a.nextHigh, 1)}</strong><span class="subcell">L ${fmt(a.nextLow, 1)} · C ${fmt(a.nextClose, 1)}</span></td>
