@@ -135,6 +135,11 @@
     }
     .bt-kpi .bk-lbl { font-size: 0.68rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); font-weight: 700; }
     .bt-kpi .bk-val { font-size: 1.08rem; font-weight: 800; font-variant-numeric: tabular-nums; margin-top: 2px; }
+    .pill-btn {
+      background: var(--card-2); color: var(--text); border: 1px solid var(--border);
+      border-radius: 999px; padding: 5px 11px; font-size: 0.78rem; font-weight: 700; cursor: pointer;
+    }
+    .pill-btn.active { background: var(--accent); color: #fff; border-color: var(--accent); }
     tbody tr.clickable { cursor: pointer; }
     tbody tr.selected-date td { background: rgba(255, 106, 0, 0.12); }
 
@@ -665,6 +670,46 @@
       </p>
     </section>
 
+    <section class="card" id="paper-log-card">
+      <h2>
+        <span>📝 Auto Paper Trade Log (Post-Market Analysis · SQLite + Telegram)</span>
+        <span style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+          <a href="./paper-trades?format=csv" download style="text-decoration:none;"><button type="button">📥 Export CSV</button></a>
+          <button id="refresh-paper-log" type="button">🔄 Reload Paper Log</button>
+        </span>
+      </h2>
+      <div class="bt-summary" id="paper-summary"></div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px;" id="paper-filters">
+        <button type="button" class="pill-btn active" data-pf="ALL">All</button>
+        <button type="button" class="pill-btn" data-pf="TODAY">Today</button>
+        <button type="button" class="pill-btn" data-pf="APLUS">🔥 A+ Only</button>
+        <button type="button" class="pill-btn" data-pf="NIFTY">NIFTY</button>
+        <button type="button" class="pill-btn" data-pf="BANKNIFTY">BANK NIFTY</button>
+        <button type="button" class="pill-btn" data-pf="SENSEX">SENSEX</button>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Date</th>
+              <th>Index &amp; Contract</th>
+              <th>Regime / Tier</th>
+              <th class="num">Trigger / Gap</th>
+              <th>Status</th>
+              <th>Entry → Peak → Exit</th>
+              <th class="num">Peak %</th>
+              <th class="num">Net P&amp;L (1L)</th>
+              <th>Exit / Notes</th>
+            </tr>
+          </thead>
+          <tbody id="paper-log-body"><tr><td colspan="9" class="empty">Loading auto paper trade log…</td></tr></tbody>
+        </table>
+      </div>
+      <p class="note">
+        <strong>100% Paper-Only</strong> (zero live Kite orders). Every trading day at <code>09:16 IST</code>, the server automatically tracks Directional (<code>|Score| ≥ 25</code>) top picks across NIFTY, BANK NIFTY &amp; SENSEX in SQLite (<code>predictor_paper_trades</code>), logs <code>PDH + 1</code> breakouts (12s hold + <code>&gt; +15%</code> gap guard), auto-trails SL (<code>-25%</code> initial → Cost at <code>+30%</code> → <code>+50%</code> at <code>2x</code> · <code>3x</code> cap · <code>15:25 IST</code> EOD exit), and sends Telegram alerts on Watchlist, Entry, Milestones, Exit, and <code>15:32 IST</code> EOD Summary.
+      </p>
+    </section>
+
     <section class="card" id="backtest-card">
       <h2>
         <span>60-Day Walk-Forward Strike Edge Verification (NSE / BSE Bhavcopy)</span>
@@ -713,6 +758,8 @@
     let activeDate = /^\d{4}-\d{2}-\d{2}$/.test(params.get("date") || "") ? params.get("date") : "live";
     let data = null;
     let backtestData = null;
+    let paperLogData = null;
+    let paperFilter = "ALL";
     let executorStatus = null;
     let formDirty = false;
     let formBusy = false;
@@ -1888,8 +1935,106 @@
       load(false);
       window.scrollTo({ top: 0, behavior: "smooth" });
     });
-    $("refresh").addEventListener("click", () => load(true));
+    $("refresh").addEventListener("click", () => { load(true); loadPaperLog(); });
     $("run-backtest").addEventListener("click", () => loadBacktest(true));
+    $("refresh-paper-log").addEventListener("click", () => loadPaperLog());
+    $("paper-filters").addEventListener("click", (e) => {
+      const btn = e.target.closest("button[data-pf]");
+      if (!btn) return;
+      paperFilter = btn.dataset.pf || "ALL";
+      document.querySelectorAll("#paper-filters button[data-pf]").forEach((b) => {
+        b.classList.toggle("active", b.dataset.pf === paperFilter);
+      });
+      renderPaperLog();
+    });
+
+    function fmtPaperRs(n) {
+      if (n === null || n === undefined || !Number.isFinite(Number(n))) return "—";
+      const v = Math.round(Number(n));
+      return `${v >= 0 ? "+" : "−"}₹${Math.abs(v).toLocaleString("en-IN")}`;
+    }
+
+    function renderPaperLog() {
+      const summaryEl = $("paper-summary");
+      const bodyEl = $("paper-log-body");
+      if (!paperLogData || !paperLogData.ok) {
+        summaryEl.innerHTML = "";
+        bodyEl.innerHTML = `<tr><td colspan="9" class="empty">Paper trade log unavailable.</td></tr>`;
+        return;
+      }
+      const s = paperLogData.summary || {};
+      const today = paperLogData.todayDate;
+      const netTone = (s.netPnl || 0) > 0 ? "pos" : (s.netPnl || 0) < 0 ? "neg" : "";
+      summaryEl.innerHTML = `
+        <div class="bt-kpi"><div class="bk-lbl">Logged / Closed</div><div class="bk-val">${s.totalLogged || 0} / ${s.closedTrades || 0}</div></div>
+        <div class="bt-kpi"><div class="bk-lbl">Active Now</div><div class="bk-val">${(s.openTrades || 0)} Open · ${(s.watchingTrades || 0)} Watch</div></div>
+        <div class="bt-kpi"><div class="bk-lbl">Win Rate</div><div class="bk-val">${s.winRatePct !== null && s.winRatePct !== undefined ? `${s.winRatePct}% (${s.wins}/${s.closedTrades})` : "—"}</div></div>
+        <div class="bt-kpi"><div class="bk-lbl">Big Moves</div><div class="bk-val">${s.big50 || 0} (+50%) · ${s.dbl100 || 0} (2x)</div></div>
+        <div class="bt-kpi"><div class="bk-lbl">Avg Peak %</div><div class="bk-val">${s.closedTrades ? `+${Number(s.avgPeakPct || 0).toFixed(1)}%` : "—"}</div></div>
+        <div class="bt-kpi"><div class="bk-lbl">Cumulative Net (1L)</div><div class="bk-val ${netTone}">${fmtPaperRs(s.netPnl || 0)}</div></div>
+      `;
+
+      const rows = (paperLogData.trades || []).filter((t) => {
+        if (paperFilter === "TODAY") return t.dateIst === today;
+        if (paperFilter === "APLUS") return Boolean(t.isAPlus);
+        if (paperFilter === "NIFTY" || paperFilter === "BANKNIFTY" || paperFilter === "SENSEX") return t.indexName === paperFilter;
+        return true;
+      });
+
+      if (!rows.length) {
+        bodyEl.innerHTML = `<tr><td colspan="9" class="empty">No paper trades logged yet for this filter. Auto-tracking starts automatically at 09:16 IST on trading days.</td></tr>`;
+        return;
+      }
+
+      bodyEl.innerHTML = rows.map((t) => {
+        const tier = t.isAPlus ? `<span class="verdict prime">🔥 A+</span>`
+          : Math.abs(Number(t.regimeScore) || 0) >= 50 ? `<span class="verdict watch">STRONG</span>`
+            : `<span class="verdict">DIR</span>`;
+        const scoreStr = `${Number(t.regimeScore) >= 0 ? "+" : ""}${t.regimeScore}`;
+        const statusTone = t.status === "OPEN" ? "prime"
+          : t.status === "CLOSED" ? ((Number(t.netPnl) || 0) >= 0 ? "prime" : "trap")
+            : t.status === "WATCHING" ? "watch" : "";
+        const entryStr = t.entryPrice ? fmtRs(t.entryPrice, 1) : "—";
+        const peakStr = t.peakPrice ? fmtRs(t.peakPrice, 1) : "—";
+        const exitOrLtp = t.status === "CLOSED" && t.exitPrice ? fmtRs(t.exitPrice, 1)
+          : t.lastLtp ? `LTP ${fmtRs(t.lastLtp, 1)}` : "—";
+        const peakPctStr = t.peakGainPct !== null && t.peakGainPct !== undefined ? `+${Number(t.peakGainPct).toFixed(1)}%` : "—";
+        const pnlTone = (Number(t.netPnl) || 0) > 0 ? "pos" : (Number(t.netPnl) || 0) < 0 ? "neg" : "";
+        const gapStr = t.gapPct !== null && t.gapPct !== undefined ? `${Number(t.gapPct) >= 0 ? "+" : ""}${Number(t.gapPct).toFixed(1)}%` : "—";
+        const notes = t.status === "CLOSED"
+          ? `${escapeHtml(t.exitReason || "CLOSED")} @ ${escapeHtml(t.exitTimeIst || "")}`
+          : t.status === "OPEN"
+            ? `SL ${fmtRs(t.stopLoss, 1)} · Entered ${escapeHtml(t.entryTimeIst || "")}`
+            : t.gapBlocked ? `⚠️ Gap > +15% (wait pullback)`
+              : t.status === "WATCHING" ? `Waiting ≥ ${fmtRs(t.triggerPrice, 1)}`
+                : escapeHtml(t.exitReason || t.status);
+
+        return `
+          <tr>
+            <td><strong>${escapeHtml(t.dateIst)}</strong></td>
+            <td><strong>${escapeHtml(t.displayName || t.tradingsymbol)}</strong><div style="font-size:0.75rem;color:var(--muted);">${escapeHtml(t.moneyness || "")}${t.isExpiryDay ? " · 0DTE" : ""} · ${t.quantity || "—"} qty</div></td>
+            <td>${tier} <span style="font-size:0.78rem;color:var(--muted);">${escapeHtml(t.regimeBias || "")} (${scoreStr})</span></td>
+            <td class="num">${fmtRs(t.triggerPrice, 1)}<div style="font-size:0.74rem;color:var(--muted);">Gap ${gapStr}</div></td>
+            <td><span class="verdict ${statusTone}">${escapeHtml(t.status)}</span></td>
+            <td>${entryStr} → ${peakStr} → ${exitOrLtp}</td>
+            <td class="num"><strong>${peakPctStr}</strong></td>
+            <td class="num"><strong class="${pnlTone}">${t.status === "OPEN" || t.status === "CLOSED" ? fmtPaperRs(t.netPnl) : "—"}</strong></td>
+            <td style="font-size:0.78rem;color:var(--muted);">${notes}</td>
+          </tr>
+        `;
+      }).join("");
+    }
+
+    async function loadPaperLog() {
+      try {
+        const res = await fetch("./paper-trades", { cache: "no-store" });
+        const json = await res.json();
+        if (res.ok && json.ok) {
+          paperLogData = json;
+          renderPaperLog();
+        }
+      } catch { /* ignore transient refresh errors */ }
+    }
     $("auto-toggle").addEventListener("click", () => {
       autoEnabled = !autoEnabled;
       localStorage.setItem(AUTO_KEY, autoEnabled ? "on" : "off");
@@ -1914,6 +2059,7 @@
         if (countdownSec <= 0) {
           countdownSec = AUTO_REFRESH_SEC;
           load(false, { silent: true });
+          loadPaperLog();
         }
       } else {
         countdownSec = AUTO_REFRESH_SEC;
@@ -1944,6 +2090,7 @@
     fetchOrderStatus();
     startOrderStream();
     load(false);
+    loadPaperLog();
     loadBacktest(false);
   </script>
 </body>

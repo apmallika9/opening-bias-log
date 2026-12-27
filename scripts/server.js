@@ -47,6 +47,14 @@ import { simulateDay } from "./simulate-day.js";
 import { addLadderSseClient, getLadderSnapshot, normalizeIndex, startOptionLadders } from "./option-ladder.js";
 import { predictNextDay } from "./predict-next-day.js";
 import { getOptionsPredictorBacktest, getOptionsPredictorData, normalizeOptionIndex } from "./options-predictor.js";
+import {
+  closePredictorPaperTradeNow,
+  getPaperTrackerReport,
+  paperTradesCsvLines,
+  sendDailyPaperSummary,
+  startPaperTracker,
+  syncTodayPaperSetups,
+} from "./paper-tracker.js";
 
 dotenv.config();
 
@@ -165,6 +173,9 @@ const WATCHER_ACTIONS = {
   "/orders/conditional/clear": (body) => { clearConditionalHistory(body.id || null); return getWatcherStatus(); },
   "/orders/conditional/update": (body) => { updateConditionalExitLevels(body.id, body); return getWatcherStatus(); },
   "/orders/conditional/exit": async (body) => { await exitConditionalPositionNow(body.id); return getWatcherStatus(); },
+  "/paper-trades/sync": async (body) => syncTodayPaperSetups({ force: Boolean(body?.force), notify: body?.notify !== false }),
+  "/paper-trades/summary": async (body) => sendDailyPaperSummary({ date: body?.date || null, force: Boolean(body?.force) }),
+  "/paper-trades/close": (body) => closePredictorPaperTradeNow(body?.id),
 };
 
 // Spot for the option picker: the live tick when present, otherwise the last feed spot.
@@ -218,6 +229,36 @@ const server = http.createServer(async (req, res) => {
 
   if (req.method === "GET" && url.pathname === "/orders/conditional") {
     send(res, 200, getConditionalStatus());
+    return;
+  }
+
+  if (req.method === "GET" && url.pathname === "/paper-trades") {
+    const q = url.searchParams;
+    const date = q.get("date") || null;
+    if (date && !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      send(res, 400, { ok: false, error: "date must be YYYY-MM-DD" });
+      return;
+    }
+    const index = q.get("index") ? normalizeOptionIndex(q.get("index")) : null;
+    if (q.get("index") && !index) {
+      send(res, 400, { ok: false, error: "index must be NIFTY, BANKNIFTY or SENSEX" });
+      return;
+    }
+    if ((q.get("format") || "").toLowerCase() === "csv") {
+      const stamp = new Date().toISOString().slice(0, 10);
+      res.writeHead(200, {
+        "Access-Control-Allow-Origin": "*",
+        "Content-Type": "text/csv; charset=utf-8",
+        "Content-Disposition": `attachment; filename="paper-trades-${stamp}.csv"`,
+        "Cache-Control": "no-store",
+      });
+      for (const line of paperTradesCsvLines({ date, index })) res.write(line);
+      res.end();
+      return;
+    }
+    const status = q.get("status") || null;
+    const limit = Math.min(Math.max(Number(q.get("limit")) || 250, 1), 5000);
+    send(res, 200, getPaperTrackerReport({ date, index, status, limit }));
     return;
   }
 
@@ -436,5 +477,6 @@ server.listen(PORT, () => {
   startWsWatcher();
   startPositionWatcher();
   startConditionalWatcher();
+  startPaperTracker();
   startOptionLadders();
 });

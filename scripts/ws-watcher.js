@@ -498,6 +498,8 @@ function checkLevels(price, prev) {
 const extraTokens = new Set();
 // Conditional option trigger tokens (conditional-orders.js): armed & exit-monitored option strikes.
 const conditionalTokens = new Set();
+// Auto paper-trade tracker tokens (paper-tracker.js): daily watched & open options-predictor strikes.
+const paperTokens = new Set();
 // Option ladder tokens (option-ladder.js): spots + 3 PE / 3 CE per index, streamed in full mode for OHLC,
 // depth and buy/sell quantity. A token in more than one set stays in full mode.
 const ladderTokens = new Set();
@@ -514,7 +516,7 @@ export const LADDER_INDICES = {
 export function setExtraTokens(tokens) {
   const next = new Set((tokens || []).map(Number).filter((t) => t > 0 && !BASE_TOKENS.has(t)));
   const added = [...next].filter((t) => !extraTokens.has(t));
-  const removed = [...extraTokens].filter((t) => !next.has(t) && !ladderTokens.has(t) && !conditionalTokens.has(t));
+  const removed = [...extraTokens].filter((t) => !next.has(t) && !ladderTokens.has(t) && !conditionalTokens.has(t) && !paperTokens.has(t));
   extraTokens.clear();
   for (const t of next) extraTokens.add(t);
   if (!ticker || !state.connected) return;
@@ -534,7 +536,7 @@ export function setExtraTokens(tokens) {
 export function setConditionalTokens(tokens) {
   const next = new Set((tokens || []).map(Number).filter((t) => t > 0 && !BASE_TOKENS.has(t)));
   const added = [...next].filter((t) => !conditionalTokens.has(t));
-  const removed = [...conditionalTokens].filter((t) => !next.has(t) && !ladderTokens.has(t) && !extraTokens.has(t));
+  const removed = [...conditionalTokens].filter((t) => !next.has(t) && !ladderTokens.has(t) && !extraTokens.has(t) && !paperTokens.has(t));
   conditionalTokens.clear();
   for (const t of next) conditionalTokens.add(t);
   if (!ticker || !state.connected) return;
@@ -550,6 +552,26 @@ export function setConditionalTokens(tokens) {
   }
 }
 
+// paper-tracker keeps auto-watched & open paper option tokens on the same socket for tick-level tracking.
+export function setPaperTokens(tokens) {
+  const next = new Set((tokens || []).map(Number).filter((t) => t > 0 && !BASE_TOKENS.has(t)));
+  const added = [...next].filter((t) => !paperTokens.has(t));
+  const removed = [...paperTokens].filter((t) => !next.has(t) && !ladderTokens.has(t) && !extraTokens.has(t) && !conditionalTokens.has(t));
+  paperTokens.clear();
+  for (const t of next) paperTokens.add(t);
+  if (!ticker || !state.connected) return;
+  try {
+    if (added.length) {
+      ticker.subscribe(added);
+      const ltpOnly = added.filter((t) => !ladderTokens.has(t));
+      if (ltpOnly.length) ticker.setMode(ticker.modeLTP, ltpOnly);
+    }
+    if (removed.length) ticker.unsubscribe(removed);
+  } catch (err) {
+    state.lastError = `Paper token subscribe failed: ${err.message}`;
+  }
+}
+
 export function setLadderTokens(tokens) {
   const next = new Set((tokens || []).map(Number).filter((t) => t > 0));
   const added = [...next].filter((t) => !ladderTokens.has(t));
@@ -562,7 +584,7 @@ export function setLadderTokens(tokens) {
       ticker.subscribe(added);
       ticker.setMode(ticker.modeFull, added);
     }
-    const stillNeeded = (t) => extraTokens.has(t) || conditionalTokens.has(t) || BASE_TOKENS.has(t);
+    const stillNeeded = (t) => extraTokens.has(t) || conditionalTokens.has(t) || paperTokens.has(t) || BASE_TOKENS.has(t);
     const drop = removed.filter((t) => !stillNeeded(t));
     if (drop.length) ticker.unsubscribe(drop);
     const backToLtp = removed.filter(stillNeeded);
@@ -639,7 +661,7 @@ async function startTicker() {
       disconnectedSinceMs = 0;
       state.status = "live";
       state.lastError = null;
-      const ltp = [...new Set([...tokens, ...extraTokens, ...conditionalTokens])].filter((t) => !ladderTokens.has(t));
+      const ltp = [...new Set([...tokens, ...extraTokens, ...conditionalTokens, ...paperTokens])].filter((t) => !ladderTokens.has(t));
       const full = [...ladderTokens];
       ticker.subscribe([...ltp, ...full]);
       ticker.setMode(ticker.modeLTP, ltp);

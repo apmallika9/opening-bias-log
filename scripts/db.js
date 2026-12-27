@@ -155,6 +155,54 @@ CREATE TABLE IF NOT EXISTS conditional_orders (
   updated_at_ist TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_conditional_orders_date ON conditional_orders (date_ist, status);
+
+CREATE TABLE IF NOT EXISTS predictor_paper_trades (
+  id TEXT PRIMARY KEY,
+  date_ist TEXT NOT NULL,
+  index_name TEXT NOT NULL,
+  exchange TEXT,
+  instrument_token INTEGER,
+  tradingsymbol TEXT,
+  expiry TEXT,
+  is_expiry_day INTEGER DEFAULT 0,
+  side TEXT,
+  strike REAL,
+  moneyness TEXT,
+  is_itm INTEGER DEFAULT 0,
+  regime_bias TEXT,
+  regime_score REAL,
+  is_a_plus INTEGER DEFAULT 0,
+  lot_size INTEGER,
+  lots INTEGER DEFAULT 1,
+  quantity INTEGER,
+  trigger_price REAL,
+  open_price REAL,
+  gap_pct REAL,
+  gap_blocked INTEGER DEFAULT 0,
+  status TEXT NOT NULL,
+  entry_price REAL,
+  entry_time_ist TEXT,
+  initial_stop_loss REAL,
+  stop_loss REAL,
+  target_price REAL,
+  exit_price REAL,
+  exit_time_ist TEXT,
+  exit_reason TEXT,
+  peak_price REAL,
+  peak_time_ist TEXT,
+  peak_gain_pct REAL,
+  min_price REAL,
+  max_drawdown_pct REAL,
+  gross_pnl REAL,
+  charges REAL,
+  net_pnl REAL,
+  pnl_pct REAL,
+  eod_close_price REAL,
+  payload_json TEXT,
+  updated_at_ist TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_predictor_paper_date ON predictor_paper_trades (date_ist, index_name);
+CREATE INDEX IF NOT EXISTS idx_predictor_paper_status ON predictor_paper_trades (status);
 `;
 
 let db = null;
@@ -824,6 +872,141 @@ export function deleteInactiveConditionalOrders(activeStatuses = []) {
     .run(...activeStatuses.map(String)).changes;
 }
 
+/* ---------- predictor_paper_trades ---------- */
+
+export function upsertPredictorPaperTrade(t) {
+  if (!getDb() || !t?.id) return false;
+  db.prepare(`
+    INSERT INTO predictor_paper_trades (
+      id, date_ist, index_name, exchange, instrument_token, tradingsymbol, expiry, is_expiry_day,
+      side, strike, moneyness, is_itm, regime_bias, regime_score, is_a_plus,
+      lot_size, lots, quantity, trigger_price, open_price, gap_pct, gap_blocked,
+      status, entry_price, entry_time_ist, initial_stop_loss, stop_loss, target_price,
+      exit_price, exit_time_ist, exit_reason, peak_price, peak_time_ist, peak_gain_pct,
+      min_price, max_drawdown_pct, gross_pnl, charges, net_pnl, pnl_pct, eod_close_price,
+      payload_json, updated_at_ist
+    ) VALUES (
+      @id, @date_ist, @index_name, @exchange, @instrument_token, @tradingsymbol, @expiry, @is_expiry_day,
+      @side, @strike, @moneyness, @is_itm, @regime_bias, @regime_score, @is_a_plus,
+      @lot_size, @lots, @quantity, @trigger_price, @open_price, @gap_pct, @gap_blocked,
+      @status, @entry_price, @entry_time_ist, @initial_stop_loss, @stop_loss, @target_price,
+      @exit_price, @exit_time_ist, @exit_reason, @peak_price, @peak_time_ist, @peak_gain_pct,
+      @min_price, @max_drawdown_pct, @gross_pnl, @charges, @net_pnl, @pnl_pct, @eod_close_price,
+      @payload_json, @updated_at_ist
+    )
+    ON CONFLICT(id) DO UPDATE SET
+      exchange = excluded.exchange,
+      instrument_token = excluded.instrument_token,
+      tradingsymbol = excluded.tradingsymbol,
+      expiry = excluded.expiry,
+      is_expiry_day = excluded.is_expiry_day,
+      side = excluded.side,
+      strike = excluded.strike,
+      moneyness = excluded.moneyness,
+      is_itm = excluded.is_itm,
+      regime_bias = excluded.regime_bias,
+      regime_score = excluded.regime_score,
+      is_a_plus = excluded.is_a_plus,
+      lot_size = excluded.lot_size,
+      lots = excluded.lots,
+      quantity = excluded.quantity,
+      trigger_price = excluded.trigger_price,
+      open_price = excluded.open_price,
+      gap_pct = excluded.gap_pct,
+      gap_blocked = excluded.gap_blocked,
+      status = excluded.status,
+      entry_price = excluded.entry_price,
+      entry_time_ist = excluded.entry_time_ist,
+      initial_stop_loss = excluded.initial_stop_loss,
+      stop_loss = excluded.stop_loss,
+      target_price = excluded.target_price,
+      exit_price = excluded.exit_price,
+      exit_time_ist = excluded.exit_time_ist,
+      exit_reason = excluded.exit_reason,
+      peak_price = excluded.peak_price,
+      peak_time_ist = excluded.peak_time_ist,
+      peak_gain_pct = excluded.peak_gain_pct,
+      min_price = excluded.min_price,
+      max_drawdown_pct = excluded.max_drawdown_pct,
+      gross_pnl = excluded.gross_pnl,
+      charges = excluded.charges,
+      net_pnl = excluded.net_pnl,
+      pnl_pct = excluded.pnl_pct,
+      eod_close_price = excluded.eod_close_price,
+      payload_json = excluded.payload_json,
+      updated_at_ist = excluded.updated_at_ist
+  `).run({
+    id: String(t.id),
+    date_ist: str(t.dateIst),
+    index_name: str(t.indexName),
+    exchange: str(t.exchange),
+    instrument_token: num(t.instrumentToken),
+    tradingsymbol: str(t.tradingsymbol),
+    expiry: str(t.expiry),
+    is_expiry_day: t.isExpiryDay ? 1 : 0,
+    side: str(t.side),
+    strike: num(t.strike),
+    moneyness: str(t.moneyness),
+    is_itm: t.isItm ? 1 : 0,
+    regime_bias: str(t.regimeBias),
+    regime_score: num(t.regimeScore),
+    is_a_plus: t.isAPlus ? 1 : 0,
+    lot_size: num(t.lotSize),
+    lots: num(t.lots ?? 1),
+    quantity: num(t.quantity),
+    trigger_price: num(t.triggerPrice),
+    open_price: num(t.openPrice),
+    gap_pct: num(t.gapPct),
+    gap_blocked: t.gapBlocked ? 1 : 0,
+    status: str(t.status || "WATCHING"),
+    entry_price: num(t.entryPrice),
+    entry_time_ist: str(t.entryTimeIst),
+    initial_stop_loss: num(t.initialStopLoss),
+    stop_loss: num(t.stopLoss),
+    target_price: num(t.targetPrice),
+    exit_price: num(t.exitPrice),
+    exit_time_ist: str(t.exitTimeIst),
+    exit_reason: str(t.exitReason),
+    peak_price: num(t.peakPrice),
+    peak_time_ist: str(t.peakTimeIst),
+    peak_gain_pct: num(t.peakGainPct),
+    min_price: num(t.minPrice),
+    max_drawdown_pct: num(t.maxDrawdownPct),
+    gross_pnl: num(t.grossPnl),
+    charges: num(t.charges),
+    net_pnl: num(t.netPnl),
+    pnl_pct: num(t.pnlPct),
+    eod_close_price: num(t.eodClosePrice),
+    payload_json: JSON.stringify(t),
+    updated_at_ist: istStamp(),
+  });
+  return true;
+}
+
+export function loadPredictorPaperTrades({ date = null, index = null, status = null, limit = 250 } = {}) {
+  if (!getDb()) return [];
+  const where = [];
+  const params = [];
+  if (date) { where.push("date_ist = ?"); params.push(String(date)); }
+  if (index) { where.push("index_name = ?"); params.push(String(index).toUpperCase()); }
+  if (status) { where.push("status = ?"); params.push(String(status).toUpperCase()); }
+  const sql = `
+    SELECT payload_json FROM predictor_paper_trades
+    ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
+    ORDER BY date_ist DESC, updated_at_ist DESC
+    LIMIT ?
+  `;
+  params.push(Math.min(Math.max(Number(limit) || 250, 1), 5000));
+  const out = [];
+  for (const r of db.prepare(sql).all(...params)) {
+    try {
+      const parsed = JSON.parse(r.payload_json);
+      if (parsed && parsed.id) out.push(parsed);
+    } catch { /* skip corrupt row */ }
+  }
+  return out;
+}
+
 /* ---------- stats ---------- */
 
 export function getDbStats() {
@@ -848,6 +1031,7 @@ export function getDbStats() {
       option_daily_levels: count("option_daily_levels"),
       option_bhavcopy: count("option_bhavcopy"),
       conditional_orders: count("conditional_orders"),
+      predictor_paper_trades: count("predictor_paper_trades"),
     },
     legacyImportAt: getMeta("legacy_import_done"),
   };

@@ -395,6 +395,7 @@ function scoreCandidate({
     side,
     token,
     tradingsymbol: contract.tradingsymbol,
+    lotSize: Number(contract.lot_size) || 0,
     expiry: contract.expiry,
     displayName: `${contract.name} ${strike.toLocaleString("en-IN")} ${side}`,
     moneyness: moneyness.label,
