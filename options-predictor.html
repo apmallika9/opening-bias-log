@@ -521,6 +521,10 @@
             <input id="tp-trigger" type="number" step="0.05" min="0.05" placeholder="156.0" />
           </div>
           <div class="tp-field">
+            <label for="tp-hold" title="Fakeout filter: LTP must stay past Trigger for this many seconds before firing (0 = instant)">Hold (s)</label>
+            <input id="tp-hold" type="number" step="1" min="0" max="60" value="12" title="Fakeout filter: LTP must stay past Trigger for this many seconds before firing (0 = instant)" />
+          </div>
+          <div class="tp-field">
             <label for="tp-sl">Stop-Loss ₹</label>
             <input id="tp-sl" type="number" step="0.05" min="0.05" placeholder="116.3" />
           </div>
@@ -1150,12 +1154,14 @@
       const optionType = $("tp-opt-type").value;
       const operator = $("tp-operator").value;
       const triggerPrice = Number($("tp-trigger").value);
+      const holdRaw = $("tp-hold").value.trim();
+      const holdSeconds = holdRaw === "" ? 12 : Math.max(0, Math.min(60, Math.round(Number(holdRaw))));
       const slRaw = $("tp-sl").value.trim();
       const tgtRaw = $("tp-target").value.trim();
       const stopLoss = slRaw === "" ? null : Number(slRaw);
       const target = tgtRaw === "" ? null : Number(tgtRaw);
       const lots = Number($("tp-lots").value || 1);
-      return { side, strike, optionType, operator, triggerPrice, stopLoss, target, lots };
+      return { side, strike, optionType, operator, triggerPrice, holdSeconds, stopLoss, target, lots };
     }
 
     function updateTradeSummary() {
@@ -1163,11 +1169,12 @@
       const matched = findLoadedStrike(f.strike, f.optionType);
       const nowStr = matched ? ` (Now ${fmtRs(matched.ltp, 1)})` : "";
       const opWord = f.operator === "<=" ? "≤" : "≥";
+      const holdStr = f.holdSeconds > 0 ? ` for ${f.holdSeconds}s` : " (instant)";
       const slStr = f.stopLoss ? `SL ${fmtRs(f.stopLoss, 1)}` : "SL default";
       const tgtStr = f.target ? `Target ${fmtRs(f.target, 1)}` : "Target default";
       const isBuy = f.side === "BUY";
       $("tp-arm-btn").textContent = Number.isFinite(f.triggerPrice) && f.triggerPrice > 0
-        ? `🎯 Arm ${f.side} (Only ${opWord} ${fmtRs(f.triggerPrice, 1)})`
+        ? `🎯 Arm ${f.side} (Only ${opWord} ${fmtRs(f.triggerPrice, 1)}${f.holdSeconds > 0 ? ` · ${f.holdSeconds}s` : ""})`
         : `🎯 Arm Conditional`;
       const nowBtn = $("tp-now-btn");
       nowBtn.textContent = isBuy ? "⚡ Buy Now" : "⚡ Sell Now";
@@ -1177,7 +1184,7 @@
         const modeTag = executorStatus?.mode === "LIVE"
           ? `LIVE · ${executorStatus.executionStyle}`
           : "PAPER";
-        $("tp-summary").innerHTML = `<strong>${escapeHtml(f.side)} ${f.lots}L NIFTY ${fmt(f.strike, 0)} ${escapeHtml(f.optionType)}</strong> · only when LTP <strong>${opWord} ${fmtRs(f.triggerPrice, 1)}</strong>${escapeHtml(nowStr)} · Auto-Exit ${escapeHtml(slStr)} · ${escapeHtml(tgtStr)} · [${escapeHtml(modeTag)}]`;
+        $("tp-summary").innerHTML = `<strong>${escapeHtml(f.side)} ${f.lots}L NIFTY ${fmt(f.strike, 0)} ${escapeHtml(f.optionType)}</strong> · only when LTP <strong>${opWord} ${fmtRs(f.triggerPrice, 1)}${escapeHtml(holdStr)}</strong>${escapeHtml(nowStr)} · Auto-Exit ${escapeHtml(slStr)} · ${escapeHtml(tgtStr)} · [${escapeHtml(modeTag)}]`;
       } else {
         $("tp-summary").textContent = "Enter a NIFTY strike and trigger price to arm a conditional order.";
       }
@@ -1296,7 +1303,15 @@
         if (r.status === "ARMED") {
           const gapPts = r.lastLtp ? r.triggerPrice - r.lastLtp : null;
           const gapStr = gapPts !== null ? ` (${gapPts >= 0 ? "+" : ""}${fmt(gapPts, 1)} pts away)` : "";
+          const holdSec = Number.isFinite(Number(r.holdSeconds)) ? Number(r.holdSeconds) : 12;
+          let holdPill = holdSec > 0 ? `<span class="muted">Hold ${holdSec}s</span>` : `<span class="muted">Instant</span>`;
+          if (r.holdSinceMs && holdSec > 0) {
+            const elapsed = Math.min(holdSec, Math.max(0, Math.round((Date.now() - r.holdSinceMs) / 1000)));
+            holdPill = `<span class="rule-badge staged">⏳ Holding ${elapsed}s / ${holdSec}s</span>`;
+          }
+          const fakeoutTag = r.fakeoutsFiltered > 0 ? `<span class="muted">🛡️ ${r.fakeoutsFiltered} fakeout${r.fakeoutsFiltered > 1 ? "s" : ""} skipped</span>` : "";
           details = `<span>Only <strong>${opWord} ${fmtRs(r.triggerPrice, 1)}</strong> · Now ${fmtRs(r.lastLtp, 1)}${escapeHtml(gapStr)}</span>
+            ${holdPill} ${fakeoutTag}
             <span>SL <strong class="neg">${r.stopLoss ? fmtRs(r.stopLoss, 1) : "auto"}</strong> · Tgt <strong class="pos">${r.target ? fmtRs(r.target, 1) : "auto"}</strong></span>
             <span class="muted">Session ${escapeHtml(r.sessionDateIst)}</span>`;
         } else {
@@ -1481,7 +1496,7 @@
       load(false);
       loadBacktest(false);
     });
-    ["tp-side", "tp-strike", "tp-opt-type", "tp-operator", "tp-trigger", "tp-sl", "tp-target", "tp-lots"].forEach((id) => {
+    ["tp-side", "tp-strike", "tp-opt-type", "tp-operator", "tp-trigger", "tp-hold", "tp-sl", "tp-target", "tp-lots"].forEach((id) => {
       $(id).addEventListener("input", () => {
         formDirty = true;
         updateTradeSummary();
@@ -1556,8 +1571,9 @@
         : "PAPER";
       if (executorStatus?.mode === "LIVE") {
         const opWord = f.operator === "<=" ? "≤" : "≥";
+        const holdNote = f.holdSeconds > 0 ? ` (must hold ${f.holdSeconds}s)` : " (instant)";
         const ok = window.confirm(
-          `Arm LIVE (${executorStatus.executionStyle}) conditional order?\n\n${f.side} ${f.lots} lot(s) NIFTY ${f.strike} ${f.optionType}\nTrigger: LTP ${opWord} ₹${f.triggerPrice}\nStop-Loss: ${f.stopLoss ? `₹${f.stopLoss}` : "off"} · Target: ${f.target ? `₹${f.target}` : "off"}`,
+          `Arm LIVE (${executorStatus.executionStyle}) conditional order?\n\n${f.side} ${f.lots} lot(s) NIFTY ${f.strike} ${f.optionType}\nTrigger: LTP ${opWord} ₹${f.triggerPrice}${holdNote}\nStop-Loss: ${f.stopLoss ? `₹${f.stopLoss}` : "off"} · Target: ${f.target ? `₹${f.target}` : "off"}`,
         );
         if (!ok) return;
       }
@@ -1566,7 +1582,7 @@
       showTradeMsg("");
       try {
         await postOrderAction("./orders/conditional/arm", f);
-        showTradeMsg(`🎯 Armed ${modeLabel} conditional: ${f.side} ${f.lots}L NIFTY ${f.strike} ${f.optionType} when LTP ${f.operator === "<=" ? "≤" : "≥"} ₹${fmt(f.triggerPrice, 1)}.`);
+        showTradeMsg(`🎯 Armed ${modeLabel} conditional: ${f.side} ${f.lots}L NIFTY ${f.strike} ${f.optionType} when LTP ${f.operator === "<=" ? "≤" : "≥"} ₹${fmt(f.triggerPrice, 1)}${f.holdSeconds > 0 ? ` (hold ${f.holdSeconds}s)` : ""}.`);
       } catch (err) {
         showTradeMsg(err.message, true);
       } finally {

@@ -31,6 +31,8 @@ const EXIT_PRICE_STEP = 0.05;
 const EXIT_TAG = "obl-cond-exit";
 const POSITIONS_URL = "https://api.kite.trade/portfolio/positions";
 const BROADCAST_GAP_MS = 1000;
+const DEFAULT_HOLD_SECONDS = 12;
+const MAX_HOLD_SECONDS = 60;
 
 let rules = [];
 let started = false;
@@ -172,6 +174,15 @@ function validateLevels(side, refPrice, stopLossRaw, targetRaw, tickSize = 0.05)
 
 /* ---------- Arming, cancelling & editing rules ---------- */
 
+function parseHoldSeconds(raw, fallback = DEFAULT_HOLD_SECONDS) {
+  if (raw === undefined || raw === null || raw === "") return fallback;
+  const n = Math.round(Number(raw));
+  if (!Number.isFinite(n) || n < 0 || n > MAX_HOLD_SECONDS) {
+    throw new Error(`Hold seconds must be 0–${MAX_HOLD_SECONDS}`);
+  }
+  return n;
+}
+
 export async function armConditionalOrder({
   side = "BUY",
   optionType,
@@ -181,6 +192,7 @@ export async function armConditionalOrder({
   triggerPrice,
   stopLoss = null,
   target = null,
+  holdSeconds = DEFAULT_HOLD_SECONDS,
   allowImmediate = false,
   source = "options-predictor",
 }) {
@@ -224,6 +236,7 @@ export async function armConditionalOrder({
 
   const cleanTrigger = round2(Math.max(tickSize, roundToTick(trig, tickSize)));
   const { stopLoss: cleanSl, target: cleanTarget } = validateLevels(action, cleanTrigger, stopLoss, target, tickSize);
+  const cleanHoldSec = parseHoldSeconds(holdSeconds, DEFAULT_HOLD_SECONDS);
 
   const alreadyMet = op === ">=" ? ltp >= cleanTrigger : ltp <= cleanTrigger;
   if (alreadyMet && inOrderWindow() && !allowImmediate) {
@@ -253,6 +266,9 @@ export async function armConditionalOrder({
     quantity: qtyLots * lotSize,
     operator: op,
     triggerPrice: cleanTrigger,
+    holdSeconds: cleanHoldSec,
+    holdSinceMs: null,
+    fakeoutsFiltered: 0,
     stopLoss: cleanSl,
     target: cleanTarget,
     armedAtLtp: round2(ltp),
@@ -287,10 +303,11 @@ export async function armConditionalOrder({
   notifyNow();
 
   const opWord = op === ">=" ? "≥" : "≤";
+  const holdText = cleanHoldSec > 0 ? ` (hold ${cleanHoldSec}s)` : " (instant)";
   await telegram([
     `<b>🎯 CONDITIONAL ORDER ARMED (${esc(cfg.mode)}${cfg.mode === "LIVE" ? ` · ${esc(cfg.executionStyle)}` : ""})</b>`,
     `${action} ${qtyLots}L (${rule.quantity}) NIFTY ${k} ${type} (${esc(rule.tradingsymbol)})`,
-    `Trigger: <b>LTP ${opWord} ₹${fmtNum(cleanTrigger, 1)}</b> (Now ₹${fmtNum(ltp, 1)})`,
+    `Trigger: <b>LTP ${opWord} ₹${fmtNum(cleanTrigger, 1)}${holdText}</b> (Now ₹${fmtNum(ltp, 1)})`,
     `SL ${cleanSl ? `₹${fmtNum(cleanSl, 1)}` : "default"} · Target ${cleanTarget ? `₹${fmtNum(cleanTarget, 1)}` : "default"} · Session ${sessionDateIst}`,
   ]);
 
@@ -300,6 +317,7 @@ export async function armConditionalOrder({
 export function cancelConditionalOrder(id) {
   const rule = rules.find((r) => r.id === id);
   if (!rule) throw new Error("Conditional order not found");
+  rule.holdSinceMs = null;
   if (rule.status === "ARMED") {
     rule.status = "CANCELLED";
     rule.note = "Cancelled by user";
@@ -322,7 +340,7 @@ export function cancelConditionalOrder(id) {
   return getConditionalStatus();
 }
 
-export function updateConditionalExitLevels(id, { stopLoss, target }) {
+export function updateConditionalExitLevels(id, { stopLoss, target, holdSeconds }) {
   const rule = rules.find((r) => r.id === id);
   if (!rule) throw new Error("Conditional order not found");
   if (rule.status !== "ARMED" && rule.status !== "MONITORING_EXIT") {
@@ -334,6 +352,10 @@ export function updateConditionalExitLevels(id, { stopLoss, target }) {
   const { stopLoss: cleanSl, target: cleanTarget } = validateLevels(rule.side, ref, stopLoss, target, rule.tickSize);
   rule.stopLoss = cleanSl;
   rule.target = cleanTarget;
+  if (rule.status === "ARMED" && holdSeconds !== undefined) {
+    rule.holdSeconds = parseHoldSeconds(holdSeconds, rule.holdSeconds ?? DEFAULT_HOLD_SECONDS);
+    rule.holdSinceMs = null;
+  }
   persistRule(rule);
   notifyNow();
   return getConditionalStatus();
@@ -528,10 +550,34 @@ function evaluatePriceForRule(rule, ltp, now) {
 
   if (rule.status === "ARMED") {
     if (now.dateIst !== rule.sessionDateIst) return true;
-    if (now.weekend || now.minutes < ORDER_WINDOW_START_MINS || now.minutes >= ORDER_WINDOW_END_MINS) return true;
+    if (now.weekend || now.minutes < ORDER_WINDOW_START_MINS || now.minutes >= ORDER_WINDOW_END_MINS) {
+      if (rule.holdSinceMs) rule.holdSinceMs = null;
+      return true;
+    }
     const met = rule.operator === ">=" ? ltp >= rule.triggerPrice : ltp <= rule.triggerPrice;
-    if (!met) return true;
-    // Synchronous latch BEFORE async call so burst ticks can never double-fire.
+    const holdSec = Number.isFinite(Number(rule.holdSeconds)) ? Math.max(0, Number(rule.holdSeconds)) : DEFAULT_HOLD_SECONDS;
+    if (!met) {
+      if (rule.holdSinceMs) {
+        rule.holdSinceMs = null;
+        rule.fakeoutsFiltered = (rule.fakeoutsFiltered || 0) + 1;
+        persistRule(rule);
+        notifyNow();
+      }
+      return true;
+    }
+    if (holdSec > 0) {
+      const nowMs = Date.now();
+      if (!rule.holdSinceMs) {
+        rule.holdSinceMs = nowMs;
+        notifyNow();
+        return true;
+      }
+      if (nowMs - rule.holdSinceMs < holdSec * 1000) {
+        return true;
+      }
+    }
+    // Hold confirmed (or holdSec === 0): synchronous latch BEFORE async call so burst ticks can never double-fire.
+    rule.holdSinceMs = null;
     rule.status = "TRIGGERING";
     triggerArmedRule(rule, ltp).catch((err) => {
       rule.status = "FAILED";
@@ -632,11 +678,16 @@ async function fallbackPoll() {
       }
     }
 
-    const needQuote = active.filter((r) => (
-      (r.status === "ARMED" || r.status === "MONITORING_EXIT")
-      && (!isTickerConnected() || !r.lastTickAtMs || Date.now() - r.lastTickAtMs > STALE_TICK_MS)
-    ));
-    if (!needQuote.length) return;
+    const needQuote = active.filter((r) => {
+      if (r.status !== "ARMED" && r.status !== "MONITORING_EXIT") return false;
+      const holdSec = Number.isFinite(Number(r.holdSeconds)) ? Math.max(0, Number(r.holdSeconds)) : DEFAULT_HOLD_SECONDS;
+      const holdReady = r.status === "ARMED" && r.holdSinceMs && holdSec > 0 && Date.now() - r.holdSinceMs >= holdSec * 1000;
+      return holdReady || !isTickerConnected() || !r.lastTickAtMs || Date.now() - r.lastTickAtMs > STALE_TICK_MS;
+    });
+    if (!needQuote.length) {
+      if (active.some((r) => r.status === "ARMED" && r.holdSinceMs)) maybeNotify();
+      return;
+    }
 
     const keys = [...new Set(needQuote.map((r) => r.instrumentKey))];
     const session = await getKiteSession();
@@ -751,6 +802,7 @@ export function getConditionalStatus() {
   return {
     underlying: UNDERLYING,
     maxArmed: MAX_ARMED_RULES,
+    defaultHoldSeconds: DEFAULT_HOLD_SECONDS,
     armedCount,
     monitoringCount,
     eodExitIst: "15:20",
@@ -767,9 +819,14 @@ export function startConditionalWatcher() {
     const loaded = loadConditionalOrders(MAX_RULES_IN_MEMORY);
     rules = loaded.map((r) => {
       // Recover safely if process restarted mid-transition: never re-fire blindly!
-      if (r.status === "TRIGGERING") return { ...r, status: "FAILED", note: "Interrupted during restart — verify Kite before re-arming" };
-      if (r.status === "EXITING") return { ...r, status: "EXIT_FAILED", note: "Interrupted during exit — verify Kite position" };
-      return r;
+      if (r.status === "TRIGGERING") return { ...r, holdSinceMs: null, status: "FAILED", note: "Interrupted during restart — verify Kite before re-arming" };
+      if (r.status === "EXITING") return { ...r, holdSinceMs: null, status: "EXIT_FAILED", note: "Interrupted during exit — verify Kite position" };
+      return {
+        ...r,
+        holdSeconds: Number.isFinite(Number(r.holdSeconds)) ? Number(r.holdSeconds) : DEFAULT_HOLD_SECONDS,
+        holdSinceMs: null,
+        fakeoutsFiltered: Number(r.fakeoutsFiltered) || 0,
+      };
     });
     expireStaleRules(istParts());
   } catch (err) {
