@@ -35,6 +35,7 @@ import { startPositionWatcher } from "./position-watcher.js";
 import {
   armConditionalOrder,
   cancelConditionalOrder,
+  clearConditionalHistory,
   exitConditionalPositionNow,
   getConditionalStatus,
   startConditionalWatcher,
@@ -161,6 +162,7 @@ const WATCHER_ACTIONS = {
   "/orders/manual": async (body) => { await placeManualOrder(body); return getWatcherStatus(); },
   "/orders/conditional/arm": async (body) => { await armConditionalOrder(body); return getWatcherStatus(); },
   "/orders/conditional/cancel": (body) => { cancelConditionalOrder(body.id); return getWatcherStatus(); },
+  "/orders/conditional/clear": (body) => { clearConditionalHistory(body.id || null); return getWatcherStatus(); },
   "/orders/conditional/update": (body) => { updateConditionalExitLevels(body.id, body); return getWatcherStatus(); },
   "/orders/conditional/exit": async (body) => { await exitConditionalPositionNow(body.id); return getWatcherStatus(); },
 };

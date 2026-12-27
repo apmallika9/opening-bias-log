@@ -811,6 +811,19 @@ export function loadConditionalOrders(limit = 50) {
   return out;
 }
 
+export function deleteConditionalOrder(id) {
+  if (!getDb() || !id) return 0;
+  return db.prepare("DELETE FROM conditional_orders WHERE id = ?").run(String(id)).changes;
+}
+
+export function deleteInactiveConditionalOrders(activeStatuses = []) {
+  if (!getDb() || !activeStatuses.length) return 0;
+  const placeholders = activeStatuses.map(() => "?").join(", ");
+  return db
+    .prepare(`DELETE FROM conditional_orders WHERE status NOT IN (${placeholders})`)
+    .run(...activeStatuses.map(String)).changes;
+}
+
 /* ---------- stats ---------- */
 
 export function getDbStats() {

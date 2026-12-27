@@ -1,6 +1,11 @@
 import { getKiteAuthHeaders, getKiteSession, istDateString } from "./kite-auth.js";
 import { fetchQuotes, loadNfoInstruments, nearestExpiry } from "./kite-data.js";
-import { loadConditionalOrders, upsertConditionalOrder } from "./db.js";
+import {
+  deleteConditionalOrder,
+  deleteInactiveConditionalOrders,
+  loadConditionalOrders,
+  upsertConditionalOrder,
+} from "./db.js";
 import {
   cancelStagedOrder,
   executeConditionalEntry,
@@ -36,6 +41,8 @@ const MAX_HOLD_SECONDS = 60;
 const DEFAULT_SL_HOLD_SECONDS = 5;
 const MAX_SL_HOLD_SECONDS = 30;
 const SL_EMERGENCY_BUFFER_PCT = 10;
+const MAX_CHASE_GAP_PCT = 15;
+const ACTIVE_STATUSES = new Set(["ARMED", "MONITORING_EXIT", "STAGED", "TRIGGERING", "EXITING", "EXIT_FAILED"]);
 
 let rules = [];
 let started = false;
@@ -283,6 +290,7 @@ export async function armConditionalOrder({
     holdSeconds: cleanHoldSec,
     holdSinceMs: null,
     fakeoutsFiltered: 0,
+    gapBlocked: false,
     slHoldSeconds: cleanSlHoldSec,
     slHoldSinceMs: null,
     slShakeoutsSurvived: 0,
@@ -355,6 +363,23 @@ export function cancelConditionalOrder(id) {
   }
   persistRule(rule);
   syncSubscribedTokens();
+  notifyNow();
+  return getConditionalStatus();
+}
+
+export function clearConditionalHistory(id = null) {
+  if (id) {
+    const idx = rules.findIndex((r) => r.id === id);
+    if (idx === -1) throw new Error("Conditional order not found");
+    if (ACTIVE_STATUSES.has(rules[idx].status)) {
+      throw new Error(`Cannot clear active rule (${rules[idx].status}) — cancel or exit it first`);
+    }
+    rules.splice(idx, 1);
+    try { deleteConditionalOrder(id); } catch (err) { console.warn(`Conditional order delete failed: ${err.message}`); }
+  } else {
+    rules = rules.filter((r) => ACTIVE_STATUSES.has(r.status));
+    try { deleteInactiveConditionalOrders([...ACTIVE_STATUSES]); } catch (err) { console.warn(`Conditional history clear failed: ${err.message}`); }
+  }
   notifyNow();
   return getConditionalStatus();
 }
@@ -581,13 +606,45 @@ function evaluatePriceForRule(rule, ltp, now) {
     const met = rule.operator === ">=" ? ltp >= rule.triggerPrice : ltp <= rule.triggerPrice;
     const holdSec = Number.isFinite(Number(rule.holdSeconds)) ? Math.max(0, Number(rule.holdSeconds)) : DEFAULT_HOLD_SECONDS;
     if (!met) {
+      let changed = false;
       if (rule.holdSinceMs) {
         rule.holdSinceMs = null;
         rule.fakeoutsFiltered = (rule.fakeoutsFiltered || 0) + 1;
+        changed = true;
+      }
+      if (rule.gapBlocked) {
+        rule.gapBlocked = false;
+        rule.note = null;
+        changed = true;
+      }
+      if (changed) {
         persistRule(rule);
         notifyNow();
       }
       return true;
+    }
+
+    // Silent gap-chase guard: never chase a BUY >= breakout > +15% above trigger (or SELL <= > -15% below).
+    const chaseCeil = round2(rule.triggerPrice * (1 + MAX_CHASE_GAP_PCT / 100));
+    const chaseFloor = round2(rule.triggerPrice * (1 - MAX_CHASE_GAP_PCT / 100));
+    const isGapChase = (rule.side === "BUY" && rule.operator === ">=" && ltp > chaseCeil)
+      || (rule.side === "SELL" && rule.operator === "<=" && ltp < chaseFloor);
+    if (isGapChase) {
+      const gapPct = Math.round((Math.abs(ltp - rule.triggerPrice) / rule.triggerPrice) * 100);
+      const needsSave = !rule.gapBlocked || Boolean(rule.holdSinceMs);
+      rule.holdSinceMs = null;
+      rule.gapBlocked = true;
+      rule.note = `⚠️ Gap ${rule.side === "BUY" ? "+" : "-"}${gapPct}% past trigger ₹${fmtNum(rule.triggerPrice, 1)} (max ${MAX_CHASE_GAP_PCT}%) — waiting for pullback`;
+      if (needsSave) {
+        persistRule(rule);
+        notifyNow();
+      }
+      return true;
+    }
+    if (rule.gapBlocked) {
+      rule.gapBlocked = false;
+      rule.note = null;
+      persistRule(rule);
     }
     if (holdSec > 0) {
       const nowMs = Date.now();
@@ -878,6 +935,7 @@ export function getConditionalStatus() {
     defaultHoldSeconds: DEFAULT_HOLD_SECONDS,
     defaultSlHoldSeconds: DEFAULT_SL_HOLD_SECONDS,
     slEmergencyBufferPct: SL_EMERGENCY_BUFFER_PCT,
+    maxChaseGapPct: MAX_CHASE_GAP_PCT,
     armedCount,
     monitoringCount,
     eodExitIst: "15:20",

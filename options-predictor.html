@@ -118,6 +118,9 @@
     }
     .replay-banner[hidden] { display: none; }
     .replay-banner strong { color: var(--accent); }
+    .replay-banner.live-plan { background: rgba(59, 130, 246, 0.10); border-color: rgba(59, 130, 246, 0.42); }
+    .replay-banner.live-plan strong { color: #60a5fa; }
+    body.light .replay-banner.live-plan strong { color: #2563eb; }
     .actual-strip {
       display: flex; flex-wrap: wrap; gap: 14px; align-items: center;
       padding: 10px 14px; border-radius: 10px;
@@ -189,9 +192,28 @@
     .setup-grade.strong { background: rgba(16, 185, 129, 0.2); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.55); }
     .setup-grade.dir { background: rgba(59, 130, 246, 0.18); color: #60a5fa; border: 1px solid rgba(59, 130, 246, 0.45); }
     .setup-grade.expiry { background: rgba(245, 158, 11, 0.2); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.55); }
+    .setup-grade.gap-warn { background: rgba(239, 68, 68, 0.22); color: #fca5a5; border: 1.5px solid rgba(239, 68, 68, 0.75); }
     body.light .setup-grade.strong { color: #047857; }
     body.light .setup-grade.dir { color: #1d4ed8; }
     body.light .setup-grade.expiry { color: #b45309; }
+    body.light .setup-grade.gap-warn { color: #b91c1c; }
+    .qc-regime {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 3px 11px;
+      border-radius: 999px;
+      font-size: 0.8rem;
+      font-weight: 800;
+      letter-spacing: 0.02em;
+      font-variant-numeric: tabular-nums;
+    }
+    .qc-regime.bear { background: rgba(239, 68, 68, 0.22); color: #fca5a5; border: 1.5px solid rgba(239, 68, 68, 0.75); box-shadow: 0 0 10px rgba(239, 68, 68, 0.25); }
+    .qc-regime.bull { background: rgba(16, 185, 129, 0.22); color: #6ee7b7; border: 1.5px solid rgba(16, 185, 129, 0.75); box-shadow: 0 0 10px rgba(16, 185, 129, 0.25); }
+    .qc-regime.neutral { background: rgba(245, 158, 11, 0.18); color: #fcd34d; border: 1.5px solid rgba(245, 158, 11, 0.6); }
+    body.light .qc-regime.bear { color: #b91c1c; }
+    body.light .qc-regime.bull { color: #047857; }
+    body.light .qc-regime.neutral { color: #b45309; }
     .qc-meta { font-size: 0.86rem; font-weight: 600; color: var(--muted); }
     .qc-right { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
     .auto-badge {
@@ -420,6 +442,10 @@
     .rule-row.monitoring { border-color: rgba(34, 197, 94, 0.6); background: rgba(16, 185, 129, 0.08); }
     .rule-row.paper-open { border-color: rgba(59, 130, 246, 0.55); background: rgba(59, 130, 246, 0.08); }
     .rule-row.done { opacity: 0.76; }
+    .rule-history-bar {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 4px 2px 0; font-size: 0.74rem; color: var(--muted);
+    }
     .rule-main { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
     .rule-badge {
       display: inline-block; padding: 2px 8px; border-radius: 6px; font-size: 0.7rem; font-weight: 800;
@@ -773,30 +799,53 @@
       const picks = data?.topPicks || [];
       const marketOpen = isMarketHoursIst() && activeDate === "live";
       const regimeScore = Number(data?.regime?.score) || 0;
+      const scoreStr = `${regimeScore > 0 ? "+" : ""}${regimeScore}`;
       const isNeutralRegime = Math.abs(regimeScore) < 25 || data?.alignedSide === "BOTH";
+      const regimeToneCls = data?.regime?.tone || (regimeScore <= -25 ? "bear" : regimeScore >= 25 ? "bull" : "neutral");
+      const regimeLabel = data?.regime?.biasLabel || (regimeScore <= -25 ? "BEARISH · PE 🔴" : regimeScore >= 25 ? "BULLISH · CE 🟢" : "NEUTRAL / RANGE · WAIT 🟡");
+      const regimeBadgeHtml = `<span class="qc-regime ${escapeHtml(regimeToneCls)}">${escapeHtml(regimeLabel)} · Score ${escapeHtml(scoreStr)}</span>`;
       let cls = "avoid";
-      let lineHtml = `<span class="qc-pill avoid">⛔ NO TRADE</span><span>No clean strike setup right now</span>`;
+      let lineHtml = `<span class="qc-pill avoid">⛔ NO TRADE</span>${regimeBadgeHtml}<span>No clean strike setup right now</span>`;
 
       if (isNeutralRegime) {
         cls = "avoid";
-        const scoreStr = `${regimeScore > 0 ? "+" : ""}${regimeScore}`;
-        lineHtml = `<span class="qc-pill avoid">⛔ NO TRADE</span><span>Neutral Regime (Score ${escapeHtml(scoreStr)})</span><span class="qc-meta">Requires |Score| ≥ 25 — 60D backtest lost on Neutral days across all 3 indices (skip chop)</span>`;
+        lineHtml = `<span class="qc-pill avoid">⛔ NO TRADE</span>${regimeBadgeHtml}<span class="qc-meta">Requires |Score| ≥ 25 — backtest lost on Neutral days across all 3 indices (skip chop)</span>`;
       } else if (picks[0]) {
         const s = picks[0];
         const isPe = s.side === "PE";
         const actionWord = isPe ? "BUY PE" : "BUY CE";
         const icon = isPe ? "🔴" : "🟢";
         const grade = classifyBigMoveSetup(s);
+        const isReplay = Boolean(data?.replay?.isReplay);
+        const replayOpenGapPct = isReplay && s.optionBreakoutPrice > 0 && s.actual?.nextOpen > 0
+          ? ((s.actual.nextOpen - s.optionBreakoutPrice) / s.optionBreakoutPrice) * 100
+          : 0;
+        const openGapPct = marketOpen && s.optionBreakoutPrice > 0 && s.open > 0
+          ? ((s.open - s.optionBreakoutPrice) / s.optionBreakoutPrice) * 100
+          : 0;
+        const ltpGapPct = marketOpen && s.optionBreakoutPrice > 0 && s.ltp > 0
+          ? ((s.ltp - s.optionBreakoutPrice) / s.optionBreakoutPrice) * 100
+          : 0;
+        const maxGapPct = Math.max(openGapPct, ltpGapPct, replayOpenGapPct);
+        const isGapChased = (marketOpen || isReplay) && maxGapPct > 15;
+        const gapWarnHtml = isGapChased
+          ? `<span class="setup-grade gap-warn" title="1-Yr NIFTY A+ backtest: opens >+15% above breakout netted +0.2 pts vs +807.2 pts on clean opens">⚠️ GAP +${Math.round(maxGapPct)}% · Don't Chase</span>`
+          : "";
         if (!isCleanPick(s)) {
           cls = "avoid";
-          lineHtml = `<span class="qc-pill avoid">⛔ NO TRADE</span><span>Skip ${escapeHtml(s.displayName)}</span><span class="qc-meta">(${escapeHtml(s.badge)} · ${escapeHtml(s.writerStatus)} · Score ${s.strikeEdgeScore}/100)</span>`;
+          lineHtml = `<span class="qc-pill avoid">⛔ NO TRADE</span><span>Skip ${escapeHtml(s.displayName)}</span>${regimeBadgeHtml}${gapWarnHtml}<span class="qc-meta">(${escapeHtml(s.badge)} · ${escapeHtml(s.writerStatus)} · Edge ${s.strikeEdgeScore}/100)</span>`;
+        } else if (isGapChased && (isReplay || s.ltp >= s.optionBreakoutPrice)) {
+          cls = "wait";
+          const refPx = isReplay ? s.actual.nextOpen : s.ltp;
+          const refLbl = isReplay ? "Opened" : "Now";
+          lineHtml = `<span class="qc-pill wait">⏳ WAIT PULLBACK</span><span>${actionWord}: ${escapeHtml(s.displayName)}</span>${grade.badgeHtml}${regimeBadgeHtml}${gapWarnHtml}<span class="qc-meta">${refLbl} ${fmtRs(refPx, 1)} vs BO ${fmtRs(s.optionBreakoutPrice, 1)} · Wait for pullback ≤ ${fmtRs(s.optionBreakoutPrice * 1.15, 1)}</span>`;
         } else if (s.ltp >= s.optionBreakoutPrice) {
           cls = isPe ? "buy-pe" : "buy-ce";
-          lineHtml = `<span class="qc-pill ${isPe ? "pe" : "ce"}">${icon} ${actionWord}</span><span>${escapeHtml(s.displayName)}</span>${grade.badgeHtml}<span class="qc-meta">@ ${fmtRs(s.ltp, 1)} · SL ${fmtRs(s.optionStopLossPrice, 1)} · Book/Trail ${fmtRs(s.ltp * 1.25, 1)}+</span>`;
+          lineHtml = `<span class="qc-pill ${isPe ? "pe" : "ce"}">${icon} ${actionWord}</span><span>${escapeHtml(s.displayName)}</span>${grade.badgeHtml}${regimeBadgeHtml}<span class="qc-meta">@ ${fmtRs(s.ltp, 1)} · SL ${fmtRs(s.optionStopLossPrice, 1)} · Book/Trail ${fmtRs(s.ltp * 1.25, 1)}+</span>`;
         } else {
           cls = "wait";
           const prefix = marketOpen ? "WAIT" : "NEXT SESSION";
-          lineHtml = `<span class="qc-pill wait">⏳ ${prefix}</span><span>${actionWord}: ${escapeHtml(s.displayName)}</span>${grade.badgeHtml}<span class="qc-meta">only above <strong>${fmtRs(s.optionBreakoutPrice, 1)}</strong> (Now ${fmtRs(s.ltp, 1)} · SL ${fmtRs(s.optionStopLossPrice, 1)})</span>`;
+          lineHtml = `<span class="qc-pill wait">⏳ ${prefix}</span><span>${actionWord}: ${escapeHtml(s.displayName)}</span>${grade.badgeHtml}${regimeBadgeHtml}${gapWarnHtml}<span class="qc-meta">only above <strong>${fmtRs(s.optionBreakoutPrice, 1)}</strong> (Now ${fmtRs(s.ltp, 1)} · SL ${fmtRs(s.optionStopLossPrice, 1)})</span>`;
         }
       }
 
@@ -1055,20 +1104,47 @@
 
     function renderReplayBanner() {
       const el = $("replay-banner");
-      if (!data?.replay?.isReplay) {
+      if (data?.replay?.isReplay) {
+        const r = data.replay;
+        el.className = "replay-banner";
+        el.hidden = false;
+        el.innerHTML = `
+          <div>
+            <strong>⏪ Historical Replay: ${escapeHtml(shortDate(r.targetDate))} (${escapeHtml(r.targetDate)})</strong>
+            · Scored using only <strong>${escapeHtml(shortDate(r.priorDate))}</strong> EOD data ·
+            Actual ${escapeHtml(data.label)} move: <strong class="${r.actualIndexMovePct >= 0 ? "pos" : "neg"}">${signed(r.actualIndexMovePts, 1)} pts (${signed(r.actualIndexMovePct, 2)}%)</strong>
+            <div class="subcell">${escapeHtml(r.note)}</div>
+          </div>
+        `;
+        return;
+      }
+
+      const basedOn = data?.regime?.basedOn;
+      const nextDate = data?.nextSessionDate;
+      if (!basedOn && !nextDate) {
         el.hidden = true;
         return;
       }
-      const r = data.replay;
+      const marketOpen = isMarketHoursIst() && activeDate === "live";
+      const nextLbl = nextDate ? `${shortDate(nextDate)} (${nextDate})` : (data?.nextSessionLabel || "Next Session");
+      const basedLbl = basedOn ? shortDate(basedOn) : "latest completed session";
+      el.className = "replay-banner live-plan";
       el.hidden = false;
-      el.innerHTML = `
-        <div>
-          <strong>⏪ Historical Replay: ${escapeHtml(shortDate(r.targetDate))} (${escapeHtml(r.targetDate)})</strong>
-          · Scored using only <strong>${escapeHtml(shortDate(r.priorDate))}</strong> EOD data ·
-          Actual ${escapeHtml(data.label)} move: <strong class="${r.actualIndexMovePct >= 0 ? "pos" : "neg"}">${signed(r.actualIndexMovePts, 1)} pts (${signed(r.actualIndexMovePct, 2)}%)</strong>
-          <div class="subcell">${escapeHtml(r.note)}</div>
-        </div>
-      `;
+      el.innerHTML = marketOpen
+        ? `
+          <div>
+            <strong>📡 Live Session: ${escapeHtml(nextLbl)}</strong>
+            · Regime &amp; Option PDH/PDL anchored to <strong>${escapeHtml(basedLbl)}</strong> EOD data · Live Kite quotes active
+            <div class="subcell">15-Day Regime Score and Option PDH/PDL stay fixed on ${escapeHtml(basedLbl)} EOD; LTP, OI Δ%, Vol/OI, and L2 spread/depth update live.</div>
+          </div>
+        `
+        : `
+          <div>
+            <strong>📅 Next Session Plan: ${escapeHtml(nextLbl)}</strong>
+            · Scored using only <strong>${escapeHtml(basedLbl)}</strong> EOD data
+            <div class="subcell">Markets closed — Regime Score, Option PDH/PDL, and option levels reflect ${escapeHtml(basedLbl)} closing data and will update live at 09:15 IST.</div>
+          </div>
+        `;
     }
 
     function render() {
@@ -1349,7 +1425,8 @@
 
       const condRules = ex?.conditional?.rules || [];
       const activeRules = condRules.filter((r) => ["ARMED", "MONITORING_EXIT", "STAGED", "TRIGGERING", "EXITING", "EXIT_FAILED"].includes(r.status));
-      const pastRules = condRules.filter((r) => !["ARMED", "MONITORING_EXIT", "STAGED", "TRIGGERING", "EXITING", "EXIT_FAILED"].includes(r.status)).slice(0, 6);
+      const allPastRules = condRules.filter((r) => !["ARMED", "MONITORING_EXIT", "STAGED", "TRIGGERING", "EXITING", "EXIT_FAILED"].includes(r.status));
+      const pastRules = allPastRules.slice(0, 6);
 
       for (const r of activeRules) {
         const opWord = r.operator === "<=" ? "≤" : r.operator === "NOW" ? "@" : "≥";
@@ -1360,7 +1437,9 @@
           const gapStr = gapPts !== null ? ` (${gapPts >= 0 ? "+" : ""}${fmt(gapPts, 1)} pts away)` : "";
           const holdSec = Number.isFinite(Number(r.holdSeconds)) ? Number(r.holdSeconds) : 12;
           let holdPill = holdSec > 0 ? `<span class="muted">Hold ${holdSec}s</span>` : `<span class="muted">Instant</span>`;
-          if (r.holdSinceMs && holdSec > 0) {
+          if (r.gapBlocked) {
+            holdPill = `<span class="rule-badge bad" title="${escapeHtml(r.note || "Gap > +15% past trigger — waiting for pullback")}">⚠️ GAP &gt; +15% · Wait Pullback</span>`;
+          } else if (r.holdSinceMs && holdSec > 0) {
             const elapsed = Math.min(holdSec, Math.max(0, Math.round((Date.now() - r.holdSinceMs) / 1000)));
             holdPill = `<span class="rule-badge staged">⏳ Holding ${elapsed}s / ${holdSec}s</span>`;
           }
@@ -1417,6 +1496,14 @@
           </div>`);
       }
 
+      if (pastRules.length) {
+        rows.push(`
+          <div class="rule-history-bar">
+            <span>Recent History (${allPastRules.length})</span>
+            <button type="button" class="btn-sm" data-clear-history="1">🧹 Clear History</button>
+          </div>`);
+      }
+
       for (const r of pastRules) {
         const opWord = r.operator === "<=" ? "≤" : r.operator === "NOW" ? "@" : "≥";
         const info = r.lastError || r.note || `${opWord} ${fmtRs(r.triggerPrice, 1)}`;
@@ -1426,6 +1513,9 @@
               ${ruleStatusBadge(r.status)}
               <strong>${escapeHtml(r.side)} ${r.lots}L NIFTY ${fmt(r.strike, 0)} ${escapeHtml(r.optionType)}</strong>
               <span class="muted">${escapeHtml(info)} · ${escapeHtml(r.updatedAtIst || r.createdAtIst || "")}</span>
+            </div>
+            <div class="rule-actions">
+              <button type="button" class="btn-sm" data-clear-rule="${escapeHtml(r.id)}" title="Remove from history">✖</button>
             </div>
           </div>`);
       }
@@ -1717,7 +1807,9 @@
       const cancelRuleBtn = e.target.closest("button[data-cancel-rule]");
       const editRuleBtn = e.target.closest("button[data-edit-rule]");
       const exitRuleBtn = e.target.closest("button[data-exit-rule]");
-      if (!confirmBtn && !cancelStagedBtn && !closePaperBtn && !cancelRuleBtn && !editRuleBtn && !exitRuleBtn) return;
+      const clearRuleBtn = e.target.closest("button[data-clear-rule]");
+      const clearHistoryBtn = e.target.closest("button[data-clear-history]");
+      if (!confirmBtn && !cancelStagedBtn && !closePaperBtn && !cancelRuleBtn && !editRuleBtn && !exitRuleBtn && !clearRuleBtn && !clearHistoryBtn) return;
       if (formBusy) return;
       formBusy = true;
       showTradeMsg("");
@@ -1754,6 +1846,12 @@
           if (!window.confirm(`Send LIVE marketable LIMIT order to ${lbl} on Kite now?`)) return;
           await postOrderAction("./orders/conditional/exit", { id: exitRuleBtn.dataset.exitRule });
           showTradeMsg("🔴 Live exit order submitted to Kite.");
+        } else if (clearRuleBtn) {
+          await postOrderAction("./orders/conditional/clear", { id: clearRuleBtn.dataset.clearRule });
+          showTradeMsg("Removed item from conditional order history.");
+        } else if (clearHistoryBtn) {
+          await postOrderAction("./orders/conditional/clear", {});
+          showTradeMsg("🧹 Cleared finished/cancelled conditional order history.");
         }
       } catch (err) {
         showTradeMsg(err.message, true);
