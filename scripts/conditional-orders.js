@@ -634,17 +634,23 @@ function evaluatePriceForRule(rule, ltp, now) {
       const needsSave = !rule.gapBlocked || Boolean(rule.holdSinceMs);
       rule.holdSinceMs = null;
       rule.gapBlocked = true;
-      rule.note = `⚠️ Gap ${rule.side === "BUY" ? "+" : "-"}${gapPct}% past trigger ₹${fmtNum(rule.triggerPrice, 1)} (max ${MAX_CHASE_GAP_PCT}%) — waiting for pullback`;
+      const resetWord = rule.operator === ">=" ? "below" : "above";
+      rule.note = `⚠️ Gap ${rule.side === "BUY" ? "+" : "-"}${gapPct}% past trigger ₹${fmtNum(rule.triggerPrice, 1)} (max ${MAX_CHASE_GAP_PCT}%) — waiting for reset ${resetWord} ₹${fmtNum(rule.triggerPrice, 1)} & fresh reclaim`;
       if (needsSave) {
         persistRule(rule);
         notifyNow();
       }
       return true;
     }
+    // Anti-falling-knife latch: once a >15% gap occurs, never trigger while falling back through [trigger, ±15%].
+    // gapBlocked clears in `!met` only after price crosses back past triggerPrice so re-entry requires fresh momentum.
     if (rule.gapBlocked) {
-      rule.gapBlocked = false;
-      rule.note = null;
-      persistRule(rule);
+      if (rule.holdSinceMs) {
+        rule.holdSinceMs = null;
+        persistRule(rule);
+        notifyNow();
+      }
+      return true;
     }
     if (holdSec > 0) {
       const nowMs = Date.now();
