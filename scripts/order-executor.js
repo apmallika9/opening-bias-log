@@ -44,6 +44,8 @@ const TARGET_CAP_PCT = 95;
 const CHARGES_PER_LOT = 55;
 const MONITOR_INTERVAL_MS = 3000;
 const PAPER_TRADES_IN_STATUS = 30;
+const DEFAULT_SL_HOLD_SECONDS = 5;
+const SL_EMERGENCY_BUFFER_PCT = 10;
 
 const listeners = new Set();
 let queue = Promise.resolve();
@@ -429,6 +431,7 @@ async function buildContractOrder({
   trigger,
   customStopLoss = null,
   customTarget = null,
+  slHoldSeconds = DEFAULT_SL_HOLD_SECONDS,
   conditionalRuleId = null,
 }) {
   const session = await getKiteSession();
@@ -470,6 +473,7 @@ async function buildContractOrder({
     book: topOfBook(quote),
     customStopLoss: Number.isFinite(slNum) && slNum > 0 ? roundToTick(slNum, tickSize) : null,
     customTarget: Number.isFinite(tgtNum) && tgtNum > 0 ? roundToTick(tgtNum, tickSize) : null,
+    slHoldSeconds: Number.isFinite(Number(slHoldSeconds)) ? Math.max(0, Math.min(30, Math.round(Number(slHoldSeconds)))) : DEFAULT_SL_HOLD_SECONDS,
     conditionalRuleId: conditionalRuleId || null,
     createdAtMs: Date.now(),
     createdIst: istTime(),
@@ -648,6 +652,9 @@ async function simulatePaperEntry(order, why) {
     targetPct: state.targetPct,
     stopLoss,
     target,
+    slHoldSeconds: Number.isFinite(Number(order.slHoldSeconds)) ? Number(order.slHoldSeconds) : DEFAULT_SL_HOLD_SECONDS,
+    slHoldSinceMs: null,
+    slShakeoutsSurvived: 0,
     conditionalRuleId: order.conditionalRuleId || null,
   };
   trade.live = livePnl(trade, short ? (book.bestAsk || entryFillPrice) : (book.bestBid || entryFillPrice));
@@ -728,9 +735,38 @@ async function monitorTick() {
     const short = isShort(trade);
     const hitTarget = short ? mark <= trade.target : mark >= trade.target;
     const hitStop = short ? mark >= trade.stopLoss : mark <= trade.stopLoss;
-    if (hitTarget) await serial(() => closePaperTrade(trade.id, "TARGET_HIT", mark));
-    else if (hitStop) await serial(() => closePaperTrade(trade.id, "SL_HIT", mark));
-    else emit();
+    const emergencyLevel = trade.stopLoss > 0
+      ? (short ? trade.stopLoss * (1 + SL_EMERGENCY_BUFFER_PCT / 100) : trade.stopLoss * (1 - SL_EMERGENCY_BUFFER_PCT / 100))
+      : 0;
+    const hitEmergency = emergencyLevel > 0 && (short ? mark >= emergencyLevel : mark <= emergencyLevel);
+    if (hitTarget) {
+      trade.slHoldSinceMs = null;
+      await serial(() => closePaperTrade(trade.id, "TARGET_HIT", mark));
+    } else if (hitEmergency) {
+      trade.slHoldSinceMs = null;
+      await serial(() => closePaperTrade(trade.id, "SL_EMERGENCY", mark));
+    } else if (hitStop) {
+      const holdSec = Number.isFinite(Number(trade.slHoldSeconds)) ? Math.max(0, Number(trade.slHoldSeconds)) : DEFAULT_SL_HOLD_SECONDS;
+      if (holdSec > 0) {
+        if (!trade.slHoldSinceMs) {
+          trade.slHoldSinceMs = Date.now();
+          emit();
+          return;
+        }
+        if (Date.now() - trade.slHoldSinceMs < holdSec * 1000) {
+          emit();
+          return;
+        }
+      }
+      trade.slHoldSinceMs = null;
+      await serial(() => closePaperTrade(trade.id, "SL_HIT", mark));
+    } else {
+      if (trade.slHoldSinceMs) {
+        trade.slHoldSinceMs = null;
+        trade.slShakeoutsSurvived = (trade.slShakeoutsSurvived || 0) + 1;
+      }
+      emit();
+    }
   } catch (err) {
     paperMeta.lastMonitorError = err.message;
     emit();
@@ -1088,6 +1124,7 @@ export function executeConditionalEntry({
   lots,
   stopLoss = null,
   target = null,
+  slHoldSeconds = DEFAULT_SL_HOLD_SECONDS,
   triggerPrice,
   operator = ">=",
   ltpAtTrigger,
@@ -1129,6 +1166,7 @@ export function executeConditionalEntry({
         lots: qty,
         customStopLoss: stopLoss,
         customTarget: target,
+        slHoldSeconds,
         conditionalRuleId: ruleId,
         trigger: { side: "CONDITIONAL", operator, level: triggerPrice, ltpAtTrigger, event: "option_price_trigger", ruleId },
       });
@@ -1170,7 +1208,7 @@ export function executeConditionalEntry({
 
 // Manual order from the dashboard. PAPER fills right away; LIVE only stages, same as a level cross.
 // Errors are thrown (not swallowed) so the UI can show them.
-export function placeManualOrder({ side, optionType, strike, lots, stopLoss = null, target = null }) {
+export function placeManualOrder({ side, optionType, strike, lots, stopLoss = null, target = null, slHoldSeconds = DEFAULT_SL_HOLD_SECONDS }) {
   return serial(async () => {
     rollDay();
     const action = String(side || "").toUpperCase();
@@ -1201,6 +1239,7 @@ export function placeManualOrder({ side, optionType, strike, lots, stopLoss = nu
       lots: qty,
       customStopLoss: stopLoss,
       customTarget: target,
+      slHoldSeconds,
       trigger: { side: "MANUAL", level: null, spot: null, event: "manual" },
     });
     const why = `Manual ${action} ${type} ${k} from the dashboard`;

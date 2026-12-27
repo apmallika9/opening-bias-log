@@ -529,6 +529,10 @@
             <input id="tp-sl" type="number" step="0.05" min="0.05" placeholder="116.3" />
           </div>
           <div class="tp-field">
+            <label for="tp-sl-hold" title="Hybrid SL shakeout filter: wait this many seconds below SL before exiting (instant exit if price crashes 10% past SL)">SL Hold (s)</label>
+            <input id="tp-sl-hold" type="number" step="1" min="0" max="30" value="5" title="Hybrid SL shakeout filter: wait this many seconds below SL before exiting (instant exit if price crashes 10% past SL)" />
+          </div>
+          <div class="tp-field">
             <label for="tp-target">Target ₹</label>
             <input id="tp-target" type="number" step="0.05" min="0.05" placeholder="195.0" />
           </div>
@@ -1156,12 +1160,14 @@
       const triggerPrice = Number($("tp-trigger").value);
       const holdRaw = $("tp-hold").value.trim();
       const holdSeconds = holdRaw === "" ? 12 : Math.max(0, Math.min(60, Math.round(Number(holdRaw))));
+      const slHoldRaw = $("tp-sl-hold").value.trim();
+      const slHoldSeconds = slHoldRaw === "" ? 5 : Math.max(0, Math.min(30, Math.round(Number(slHoldRaw))));
       const slRaw = $("tp-sl").value.trim();
       const tgtRaw = $("tp-target").value.trim();
       const stopLoss = slRaw === "" ? null : Number(slRaw);
       const target = tgtRaw === "" ? null : Number(tgtRaw);
       const lots = Number($("tp-lots").value || 1);
-      return { side, strike, optionType, operator, triggerPrice, holdSeconds, stopLoss, target, lots };
+      return { side, strike, optionType, operator, triggerPrice, holdSeconds, slHoldSeconds, stopLoss, target, lots };
     }
 
     function updateTradeSummary() {
@@ -1170,7 +1176,12 @@
       const nowStr = matched ? ` (Now ${fmtRs(matched.ltp, 1)})` : "";
       const opWord = f.operator === "<=" ? "≤" : "≥";
       const holdStr = f.holdSeconds > 0 ? ` for ${f.holdSeconds}s` : " (instant)";
-      const slStr = f.stopLoss ? `SL ${fmtRs(f.stopLoss, 1)}` : "SL default";
+      const emerg = f.stopLoss
+        ? (f.side === "SELL" ? f.stopLoss * 1.1 : f.stopLoss * 0.9)
+        : null;
+      const slStr = f.stopLoss
+        ? `SL ${fmtRs(f.stopLoss, 1)}${f.slHoldSeconds > 0 ? ` (${f.slHoldSeconds}s · crash ${f.side === "SELL" ? "≥" : "≤"} ${fmtRs(emerg, 1)})` : " (instant)"}`
+        : "SL default";
       const tgtStr = f.target ? `Target ${fmtRs(f.target, 1)}` : "Target default";
       const isBuy = f.side === "BUY";
       $("tp-arm-btn").textContent = Number.isFinite(f.triggerPrice) && f.triggerPrice > 0
@@ -1310,17 +1321,31 @@
             holdPill = `<span class="rule-badge staged">⏳ Holding ${elapsed}s / ${holdSec}s</span>`;
           }
           const fakeoutTag = r.fakeoutsFiltered > 0 ? `<span class="muted">🛡️ ${r.fakeoutsFiltered} fakeout${r.fakeoutsFiltered > 1 ? "s" : ""} skipped</span>` : "";
+          const slHoldSec = Number.isFinite(Number(r.slHoldSeconds)) ? Number(r.slHoldSeconds) : 5;
+          const slHoldTxt = r.stopLoss && slHoldSec > 0 ? ` (${slHoldSec}s)` : "";
           details = `<span>Only <strong>${opWord} ${fmtRs(r.triggerPrice, 1)}</strong> · Now ${fmtRs(r.lastLtp, 1)}${escapeHtml(gapStr)}</span>
             ${holdPill} ${fakeoutTag}
-            <span>SL <strong class="neg">${r.stopLoss ? fmtRs(r.stopLoss, 1) : "auto"}</strong> · Tgt <strong class="pos">${r.target ? fmtRs(r.target, 1) : "auto"}</strong></span>
+            <span>SL <strong class="neg">${r.stopLoss ? `${fmtRs(r.stopLoss, 1)}${slHoldTxt}` : "auto"}</strong> · Tgt <strong class="pos">${r.target ? fmtRs(r.target, 1) : "auto"}</strong></span>
             <span class="muted">Session ${escapeHtml(r.sessionDateIst)}</span>`;
         } else {
           const pnl = r.live?.grossPnl;
           const pnlCls = pnl >= 0 ? "pos" : "neg";
           const pnlStr = r.live ? `<span class="${pnlCls}">${pnl >= 0 ? "+" : "−"}₹${Math.abs(Math.round(pnl)).toLocaleString("en-IN")} (${signed(r.live.pnlPct, 1)}%)</span>` : "";
+          const slHoldSec = Number.isFinite(Number(r.slHoldSeconds)) ? Number(r.slHoldSeconds) : 5;
+          let slWatchBadge = "";
+          if (r.slHoldSinceMs && slHoldSec > 0) {
+            const elapsed = Math.min(slHoldSec, Math.max(0, Math.round((Date.now() - r.slHoldSinceMs) / 1000)));
+            slWatchBadge = `<span class="rule-badge bad">⚠️ SL Hold ${elapsed}s / ${slHoldSec}s</span>`;
+          } else if (r.slShakeoutsSurvived > 0) {
+            slWatchBadge = `<span class="muted">🛡️ ${r.slShakeoutsSurvived} SL shakeout${r.slShakeoutsSurvived > 1 ? "s" : ""} survived</span>`;
+          }
+          const emerg = r.stopLoss ? (r.side === "SELL" ? r.stopLoss * 1.1 : r.stopLoss * 0.9) : null;
+          const slDetail = r.stopLoss
+            ? `${fmtRs(r.stopLoss, 1)}${slHoldSec > 0 ? ` (${slHoldSec}s · crash ${fmtRs(emerg, 1)})` : ""}`
+            : "off";
           details = `<span>Entry ${fmtRs(r.entryPrice, 2)} · Now <strong>${fmtRs(r.lastLtp, 2)}</strong></span>
-            <span>SL <strong class="neg">${r.stopLoss ? fmtRs(r.stopLoss, 1) : "off"}</strong> · Tgt <strong class="pos">${r.target ? fmtRs(r.target, 1) : "off"}</strong></span>
-            ${pnlStr}
+            <span>SL <strong class="neg">${slDetail}</strong> · Tgt <strong class="pos">${r.target ? fmtRs(r.target, 1) : "off"}</strong></span>
+            ${pnlStr} ${slWatchBadge}
             ${r.note ? `<span class="muted">${escapeHtml(r.note)}</span>` : ""}`;
         }
 
@@ -1496,7 +1521,7 @@
       load(false);
       loadBacktest(false);
     });
-    ["tp-side", "tp-strike", "tp-opt-type", "tp-operator", "tp-trigger", "tp-hold", "tp-sl", "tp-target", "tp-lots"].forEach((id) => {
+    ["tp-side", "tp-strike", "tp-opt-type", "tp-operator", "tp-trigger", "tp-hold", "tp-sl", "tp-sl-hold", "tp-target", "tp-lots"].forEach((id) => {
       $(id).addEventListener("input", () => {
         formDirty = true;
         updateTradeSummary();
@@ -1612,6 +1637,7 @@
           lots: f.lots,
           stopLoss: f.stopLoss,
           target: f.target,
+          slHoldSeconds: f.slHoldSeconds,
         });
         showTradeMsg(isLive
           ? `⚠️ Staged LIVE ${f.side} NIFTY ${f.strike} ${f.optionType} — click Confirm above to send to Kite.`
