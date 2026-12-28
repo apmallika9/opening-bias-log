@@ -3,11 +3,13 @@ import { fetchQuotes } from "./kite-data.js";
 import {
   loadPredictorPaperTrades,
   readMeta,
+  readSnapshotsAfter,
   setMeta,
   upsertPredictorPaperTrade,
 } from "./db.js";
 import { getOptionsPredictorData } from "./options-predictor.js";
-import { PAGE_URL, esc, fmtNum, sendTelegramMessages } from "./format.js";
+import { FLOW_REASON_TEXT, FLOW_RULES, createFlowState, entryGate, flowRead, holdCheck, ingestSnapshot } from "./oi-flow.js";
+import { PAGE_URL, compactOi, esc, fmtNum, sendTelegramMessages } from "./format.js";
 import { addTickListener, isTickerConnected, setPaperTokens } from "./ws-watcher.js";
 
 /*
@@ -29,6 +31,10 @@ import { addTickListener, isTickerConnected, setPaperTokens } from "./ws-watcher
  *      - Exits on SL_HIT (5s hold) / SL_EMERGENCY (10% past SL) / TRAIL_SL_HIT / EOD_EXIT (15:25 IST).
  *   3. 15:26 IST: closes any remaining WATCHING setups as NO_TRIGGER or GAP_SKIPPED.
  *   4. 15:32 IST: sends one Post-Market EOD Paper Summary Telegram message with daily + all-time stats.
+ *
+ * Each setup runs twice for comparison: BASE (rules above) and OI (same rules plus live OI-flow checks from
+ * oi-flow.js). OI waits for flow confirmation before entering, tightens the stop when flow weakens, and exits
+ * on a confirmed OI reversal.
  */
 
 const TRACKED_INDICES = ["NIFTY", "BANKNIFTY", "SENSEX"];
@@ -63,6 +69,14 @@ let syncBusy = false;
 let pollBusy = false;
 let todayTrades = [];
 const lastPersistAtMs = new Map();
+let flowState = null;
+let flowLastSnapshotId = 0;
+let flowCache = {};
+
+const strategyOf = (t) => (t?.strategy === "OI" ? "OI" : "BASE");
+const isOi = (t) => strategyOf(t) === "OI";
+const strategyLabel = (t) => (isOi(t) ? "OI-ADJUSTED" : "BASE");
+const UNTRIGGERED = new Set(["NO_TRIGGER", "GAP_SKIPPED", "FLOW_SKIPPED"]);
 
 function istParts(date = new Date()) {
   const p = Object.fromEntries(new Intl.DateTimeFormat("en-GB", {
@@ -126,13 +140,80 @@ function syncTokens() {
   const tokens = todayTrades
     .filter((t) => (t.status === "WATCHING" || t.status === "OPEN") && Number(t.instrumentToken) > 0)
     .map((t) => Number(t.instrumentToken));
-  setPaperTokens(tokens);
+  setPaperTokens([...new Set(tokens)]);
 }
 
 function loadTodayFromDb(dateIst = istParts().dateIst) {
   todayTrades = loadPredictorPaperTrades({ date: dateIst, limit: 20 });
   syncTokens();
   return todayTrades;
+}
+
+/* ---------- Live OI flow ---------- */
+
+function refreshFlow(dateIst = istParts().dateIst) {
+  if (!flowState || flowState.dateIst !== dateIst) {
+    flowState = createFlowState(dateIst);
+    flowLastSnapshotId = 0;
+    flowCache = {};
+  }
+  let fresh = false;
+  try {
+    for (const row of readSnapshotsAfter(dateIst, flowLastSnapshotId)) {
+      flowLastSnapshotId = row.id;
+      if (row.payload) {
+        ingestSnapshot(flowState, row.payload);
+        fresh = true;
+      }
+    }
+  } catch (err) {
+    console.warn(`Paper tracker OI flow read failed: ${err.message}`);
+  }
+  const nowMs = Date.now();
+  for (const idx of TRACKED_INDICES) flowCache[idx] = flowRead(flowState, idx, nowMs);
+  return fresh;
+}
+
+function currentFlow(t) {
+  const f = flowCache[t.indexName];
+  if (!f || flowState?.dateIst !== t.dateIst) return null;
+  return { ...f, stale: Date.now() - f.atMs > FLOW_RULES.staleMins * 60000 };
+}
+
+function flowRecord(f) {
+  if (!f) return null;
+  const { stale, warmedUp, ...rest } = f;
+  return { ...rest, stale: Boolean(stale), timeIst: istParts(new Date(f.atMs)).hms };
+}
+
+function flowLine(f) {
+  if (!f) return "Live OI: unavailable";
+  const pcr = f.pcr !== null ? `PCR ${fmtNum(f.pcrBase, 2)}→${fmtNum(f.pcr, 2)}` : "PCR n/a";
+  const straddle = f.straddleFromOpenPct !== null ? `Straddle ${signedPct(f.straddleFromOpenPct)}` : "Straddle n/a";
+  const vwap = f.aboveVwap === null ? "" : ` · VWAP ${f.aboveVwap ? "▲" : "▼"}`;
+  return `OI flow <b>${f.flowBias}</b> (${f.flowBalance >= 0 ? "+" : ""}${fmtNum(f.flowBalance, 2)}, 15m ${f.recentFlowBalance >= 0 ? "+" : ""}${fmtNum(f.recentFlowBalance, 2)})`
+    + ` · PE ${compactOi(f.putOiChange, { signed: true })} / CE ${compactOi(f.callOiChange, { signed: true })}`
+    + ` · ${pcr} · ${straddle}${vwap}${f.stale ? " · stale" : ""}`;
+}
+
+function oiTwin(base) {
+  return {
+    ...base,
+    id: `paper-oi-${base.dateIst}-${base.indexName}`,
+    strategy: "OI",
+    milestones: { p30: false, p50: false, p100: false },
+    flowBlocked: null,
+    everFlowBlocked: false,
+    flowBlockNotified: false,
+    flowTightened: false,
+    flowWeakSinceMs: null,
+    flowReverseSinceMs: null,
+    flowEvents: [],
+  };
+}
+
+function logFlowEvent(t, type, now, detail = {}) {
+  t.flowEvents = [...(t.flowEvents || []), { type, timeIst: now.hms, ltp: t.lastLtp, ...detail }].slice(-20);
 }
 
 function isItmMoneyness(moneyness = "") {
@@ -158,6 +239,19 @@ function calcPnl(t, price) {
   return { grossPnl, netPnl, pnlPct };
 }
 
+// Pairs any still-watching BASE setup that has no OI twin (e.g. after a deploy during the session).
+function ensureOiTwins() {
+  let added = false;
+  for (const base of todayTrades.filter((t) => !isOi(t) && t.status === "WATCHING")) {
+    if (todayTrades.some((t) => isOi(t) && t.indexName === base.indexName)) continue;
+    const twin = oiTwin({ ...base, holdSinceMs: null });
+    persistTrade(twin, true);
+    todayTrades.push(twin);
+    added = true;
+  }
+  if (added) syncTokens();
+}
+
 /* ---------- Daily Auto-Sync (09:16 IST) ---------- */
 
 export async function syncTodayPaperSetups({ force = false, notify = true } = {}) {
@@ -168,7 +262,7 @@ export async function syncTodayPaperSetups({ force = false, notify = true } = {}
   syncBusy = true;
   try {
     loadTodayFromDb(now.dateIst);
-    const existingByIndex = new Map(todayTrades.map((t) => [t.indexName, t]));
+    const existingByIndex = new Map(todayTrades.filter((t) => !isOi(t)).map((t) => [t.indexName, t]));
     const created = [];
     const skipped = [];
 
@@ -211,6 +305,7 @@ export async function syncTodayPaperSetups({ force = false, notify = true } = {}
 
       const trade = {
         id: `paper-${now.dateIst}-${idx}`,
+        strategy: "BASE",
         dateIst: now.dateIst,
         indexName: idx,
         exchange: predData.exchange || (idx === "SENSEX" ? "BFO" : "NFO"),
@@ -273,17 +368,28 @@ export async function syncTodayPaperSetups({ force = false, notify = true } = {}
         todayTrades.push(trade);
       }
       created.push(trade);
+
+      const twin = oiTwin(trade);
+      const twinIdx = todayTrades.findIndex((x) => x.id === twin.id);
+      const prevTwin = twinIdx >= 0 ? todayTrades[twinIdx] : null;
+      if (!prevTwin || (prevTwin.status !== "OPEN" && prevTwin.status !== "CLOSED")) {
+        persistTrade(twin, true);
+        if (twinIdx >= 0) todayTrades[twinIdx] = twin;
+        else todayTrades.push(twin);
+      }
     }
 
+    ensureOiTwins();
     syncTokens();
 
+    const baseTrades = todayTrades.filter((t) => !isOi(t));
     const alreadySent = readMeta(META_MORNING_SENT) === now.dateIst;
-    if (notify && todayTrades.length > 0 && (!alreadySent || force)) {
+    if (notify && baseTrades.length > 0 && (!alreadySent || force)) {
       const lines = [
         `<b>📝 PAPER WATCHLIST — ${esc(now.dateIst)}</b>`,
-        `Auto-tracking ${todayTrades.length} Directional setup${todayTrades.length > 1 ? "s" : ""} (1 lot each · Paper Only):`,
+        `Auto-tracking ${baseTrades.length} Directional setup${baseTrades.length > 1 ? "s" : ""} (1 lot each · Paper Only · BASE and OI-ADJUSTED side by side):`,
       ];
-      for (const t of todayTrades) {
+      for (const t of baseTrades) {
         const scoreStr = `${t.regimeScore >= 0 ? "+" : ""}${t.regimeScore}`;
         const expTag = t.isExpiryDay ? " · 0DTE" : "";
         const gapWarn = t.gapBlocked ? ` · ⚠️ GAP ${signedPct(t.gapPct)} (wait pullback)` : "";
@@ -298,7 +404,7 @@ export async function syncTodayPaperSetups({ force = false, notify = true } = {}
       await telegram(lines);
     }
 
-    return { ok: true, dateIst: now.dateIst, created: created.length, watching: todayTrades.length, skipped, trades: todayTrades };
+    return { ok: true, dateIst: now.dateIst, created: created.length, watching: baseTrades.length, skipped, trades: todayTrades };
   } finally {
     syncBusy = false;
   }
@@ -331,6 +437,12 @@ function openPaperPosition(t, ltp, now) {
   t.grossPnl = 0;
   t.netPnl = -t.charges;
   t.pnlPct = 0;
+  const flow = currentFlow(t);
+  t.entryFlow = flowRecord(flow);
+  if (isOi(t)) {
+    t.flowBlocked = null;
+    t.entryGate = entryGate(flow, t.side, { isExpiryDay: t.isExpiryDay }).reason;
+  }
 
   persistTrade(t, true);
 
@@ -338,10 +450,11 @@ function openPaperPosition(t, ltp, now) {
   const expTag = t.isExpiryDay ? " · 0DTE Expiry" : "";
   const lotCost = Math.round(entry * t.quantity);
   telegram([
-    `<b>📝 PAPER ENTRY [${tierTag(t)}]: ${esc(t.displayName)}</b>`,
+    `<b>📝 PAPER ENTRY · ${strategyLabel(t)} [${tierTag(t)}]: ${esc(t.displayName)}</b>`,
     `${esc(t.moneyness)}${expTag} · Regime ${esc(t.regimeBias)} (${scoreStr})`,
     `Entry <b>₹${fmtNum(entry, 2)}</b> (Trigger ₹${fmtNum(t.triggerPrice, 1)}${gapAtEntry > 0.5 ? ` · +${gapAtEntry}%` : ""}) · ${t.quantity} qty (1 lot ≈ ₹${lotCost.toLocaleString("en-IN")})`,
     `Hard SL <b>₹${fmtNum(initialSl, 1)}</b> (-${INITIAL_SL_PCT}%) · Auto-Trail: +30%→Cost, +100%→+50% · Cap 3x ₹${fmtNum(target3x, 1)}`,
+    flowLine(flow),
   ]);
 }
 
@@ -358,19 +471,79 @@ function closePaperPosition(t, exitPrice, reason, now) {
   t.netPnl = netPnl;
   t.pnlPct = pnlPct;
   t.slHoldSinceMs = null;
+  const flow = currentFlow(t);
+  t.exitFlow = flowRecord(flow);
 
   persistTrade(t, true);
   syncTokens();
 
   const icon = reason === "TARGET_3X" ? "🚀" : netPnl >= 0 ? "✅" : "🛡️";
-  const todayClosed = todayTrades.filter((x) => x.status === "CLOSED");
+  const todayClosed = todayTrades.filter((x) => x.status === "CLOSED" && strategyOf(x) === strategyOf(t));
   const todayNet = todayClosed.reduce((s, x) => s + (Number(x.netPnl) || 0), 0);
 
   telegram([
-    `<b>${icon} PAPER EXIT [${esc(reason)}]: ${esc(t.displayName)}</b>`,
+    `<b>${icon} PAPER EXIT · ${strategyLabel(t)} [${esc(reason)}]: ${esc(t.displayName)}</b>`,
     `₹${fmtNum(t.entryPrice, 2)} → <b>₹${fmtNum(px, 2)}</b> (${signedPct(pnlPct)}) · Peak <b>+${round1(t.peakGainPct || 0).toFixed(1)}%</b> (₹${fmtNum(t.peakPrice, 1)})`,
-    `1-Lot Net P&amp;L: <b>${signedRs(netPnl)}</b> (Gross ${signedRs(grossPnl)}, charges ₹${t.charges}) · Today: <b>${signedRs(todayNet)}</b>`,
+    `1-Lot Net P&amp;L: <b>${signedRs(netPnl)}</b> (Gross ${signedRs(grossPnl)}, charges ₹${t.charges}) · Today ${strategyLabel(t)}: <b>${signedRs(todayNet)}</b>`,
+    flowLine(flow),
   ]);
+}
+
+function flowAllowsEntry(t, now) {
+  const flow = currentFlow(t);
+  const gate = entryGate(flow, t.side, { isExpiryDay: t.isExpiryDay });
+  if (gate.ok) return true;
+  if (t.flowBlocked !== gate.reason) {
+    t.flowBlocked = gate.reason;
+    t.everFlowBlocked = true;
+    t.blockedFlow = flowRecord(flow);
+    logFlowEvent(t, "BLOCKED", now, { reason: gate.reason, flowBalance: flow?.flowBalance ?? null });
+    if (!t.flowBlockNotified && gate.reason !== "FLOW_WARMUP") {
+      t.flowBlockNotified = true;
+      telegram([
+        `<b>⏸️ OI-ADJUSTED ENTRY HELD: ${esc(t.displayName)}</b>`,
+        `Breakout at ₹${fmtNum(t.lastLtp, 2)} (Trigger ₹${fmtNum(t.triggerPrice, 1)}) · ${esc(FLOW_REASON_TEXT[gate.reason] || gate.reason)}`,
+        flowLine(flow),
+        "Will enter once OI flow confirms and price is still in the entry zone.",
+      ]);
+    }
+    persistTrade(t, true);
+  }
+  return false;
+}
+
+// Runs once per new OI snapshot for open OI-adjusted positions.
+function manageWithFlow(t, now) {
+  const flow = currentFlow(t);
+  const state = holdCheck(flow, t.side);
+  const nowMs = Date.now();
+  const confirmMs = FLOW_RULES.confirmMins * 60000;
+  t.flowState = state;
+  t.flowWeakSinceMs = state === "OK" ? null : (t.flowWeakSinceMs || nowMs);
+  t.flowReverseSinceMs = state === "REVERSED" ? (t.flowReverseSinceMs || nowMs) : null;
+  const ltp = Number(t.lastLtp) || 0;
+  if (!(ltp > 0)) return;
+
+  if (t.flowReverseSinceMs && nowMs - t.flowReverseSinceMs >= confirmMs) {
+    logFlowEvent(t, "REVERSAL_EXIT", now, { flowBalance: flow.flowBalance });
+    closePaperPosition(t, ltp, "OI_REVERSAL", now);
+    return;
+  }
+  if (!t.flowTightened && t.flowWeakSinceMs && nowMs - t.flowWeakSinceMs >= confirmMs) {
+    t.flowTightened = true;
+    const tighter = roundTick(ltp * (1 - FLOW_RULES.tightenSlPct / 100));
+    if (tighter > (Number(t.stopLoss) || 0)) {
+      const prev = t.stopLoss;
+      t.stopLoss = tighter;
+      logFlowEvent(t, "SL_TIGHTENED", now, { from: prev, to: tighter, flowBalance: flow.flowBalance });
+      telegram([
+        `<b>🔒 OI-ADJUSTED SL TIGHTENED: ${esc(t.displayName)}</b>`,
+        `OI flow weakening · SL ₹${fmtNum(prev, 1)} → <b>₹${fmtNum(tighter, 1)}</b> · LTP ₹${fmtNum(ltp, 2)} (${signedPct(t.pnlPct)})`,
+        flowLine(flow),
+      ]);
+    }
+    persistTrade(t, true);
+  }
 }
 
 function evaluateTradePrice(t, ltp, now) {
@@ -399,8 +572,9 @@ function evaluateTradePrice(t, ltp, now) {
       return;
     }
     if (!met) {
-      if (t.gapBlocked) {
+      if (t.gapBlocked || t.flowBlocked) {
         t.gapBlocked = false;
+        if (t.flowBlocked) t.flowBlocked = null;
         persistTrade(t, true);
       }
       t.holdSinceMs = null;
@@ -411,6 +585,7 @@ function evaluateTradePrice(t, ltp, now) {
       return;
     }
     if (Date.now() - t.holdSinceMs >= BREAKOUT_HOLD_SECONDS * 1000) {
+      if (isOi(t) && !flowAllowsEntry(t, now)) return;
       openPaperPosition(t, ltp, now);
     }
     return;
@@ -452,7 +627,7 @@ function evaluateTradePrice(t, ltp, now) {
       t.stopLoss = Math.max(Number(t.stopLoss) || 0, roundTick(entry));
       significantChange = true;
       telegram([
-        `<b>🎯 PAPER +30% MILESTONE: ${esc(t.displayName)}</b>`,
+        `<b>🎯 PAPER +30% MILESTONE · ${strategyLabel(t)}: ${esc(t.displayName)}</b>`,
         `LTP <b>₹${fmtNum(ltp, 2)}</b> (${signedPct(pnlPct)}) · Unrealized 1L: <b>${signedRs(netPnl)}</b>`,
         `Auto-Trail: SL moved up to breakeven <b>₹${fmtNum(t.stopLoss, 1)}</b>`,
       ]);
@@ -461,7 +636,7 @@ function evaluateTradePrice(t, ltp, now) {
       t.milestones.p50 = true;
       significantChange = true;
       telegram([
-        `<b>🚀 PAPER +50% BIG MOVE: ${esc(t.displayName)}</b>`,
+        `<b>🚀 PAPER +50% BIG MOVE · ${strategyLabel(t)}: ${esc(t.displayName)}</b>`,
         `LTP <b>₹${fmtNum(ltp, 2)}</b> (${signedPct(pnlPct)}) · Unrealized 1L: <b>${signedRs(netPnl)}</b>`,
       ]);
     }
@@ -471,7 +646,7 @@ function evaluateTradePrice(t, ltp, now) {
       t.stopLoss = Math.max(Number(t.stopLoss) || 0, roundTick(entry * 1.5));
       significantChange = true;
       telegram([
-        `<b>🔥 PAPER 2x DOUBLE (+100%): ${esc(t.displayName)}</b>`,
+        `<b>🔥 PAPER 2x DOUBLE (+100%) · ${strategyLabel(t)}: ${esc(t.displayName)}</b>`,
         `LTP <b>₹${fmtNum(ltp, 2)}</b> (${signedPct(pnlPct)}) · Unrealized 1L: <b>${signedRs(netPnl)}</b>`,
         `Auto-Trail: SL locked at +50% <b>₹${fmtNum(t.stopLoss, 1)}</b> · Next cap: 3x ₹${fmtNum(t.targetPrice, 1)}`,
       ]);
@@ -481,7 +656,8 @@ function evaluateTradePrice(t, ltp, now) {
     const sl = Number(t.stopLoss) || 0;
     if (sl > 0 && ltp <= sl) {
       const emergencyPx = sl * (1 - SL_EMERGENCY_BUFFER_PCT / 100);
-      const reason = t.trailStage > 0 ? "TRAIL_SL_HIT" : (ltp <= emergencyPx ? "SL_EMERGENCY" : "SL_HIT");
+      const tightened = t.flowTightened && sl > (Number(t.initialStopLoss) || 0);
+      const reason = t.trailStage > 0 ? "TRAIL_SL_HIT" : tightened ? "OI_TIGHT_SL" : (ltp <= emergencyPx ? "SL_EMERGENCY" : "SL_HIT");
       if (ltp <= emergencyPx) {
         closePaperPosition(t, ltp, reason, now);
         return;
@@ -526,15 +702,16 @@ export async function sendDailyPaperSummary({ date = null, force = false } = {})
   if (!force && readMeta(META_EOD_SENT) === targetDate) {
     return { skipped: true, reason: `EOD summary already sent for ${targetDate}` };
   }
-  const dayRows = loadPredictorPaperTrades({ date: targetDate, limit: 20 });
+  const dayRows = loadPredictorPaperTrades({ date: targetDate, strategy: "BASE", limit: 20 });
   if (!dayRows.length) return { skipped: true, reason: `No paper setups logged for ${targetDate}` };
+  const oiRows = loadPredictorPaperTrades({ date: targetDate, strategy: "OI", limit: 20 });
 
   const closed = dayRows.filter((r) => r.status === "CLOSED");
-  const noTrig = dayRows.filter((r) => r.status === "NO_TRIGGER" || r.status === "GAP_SKIPPED");
+  const noTrig = dayRows.filter((r) => UNTRIGGERED.has(r.status));
   const dayNet = closed.reduce((s, r) => s + (Number(r.netPnl) || 0), 0);
   const dayWins = closed.filter((r) => (Number(r.netPnl) || 0) > 0).length;
 
-  const allRows = loadPredictorPaperTrades({ limit: 5000 }).filter((r) => r.status === "CLOSED");
+  const allRows = loadPredictorPaperTrades({ strategy: "BASE", limit: 5000 }).filter((r) => r.status === "CLOSED");
   const allNet = allRows.reduce((s, r) => s + (Number(r.netPnl) || 0), 0);
   const allWins = allRows.filter((r) => (Number(r.netPnl) || 0) > 0).length;
   const allWr = allRows.length ? round1((allWins / allRows.length) * 100) : 0;
@@ -559,15 +736,33 @@ export async function sendDailyPaperSummary({ date = null, force = false } = {})
     }
   }
 
+  if (oiRows.length) {
+    const oiDay = summarizeRows(oiRows);
+    lines.push(`<b>🧭 OI-ADJUSTED</b> · Triggered: <b>${oiDay.closedTrades}/${oiRows.length}</b> · Day Net (1L): <b>${signedRs(oiDay.netPnl)}</b> vs BASE ${signedRs(dayNet)}`);
+    for (const r of oiRows) {
+      if (r.status === "CLOSED") {
+        lines.push(`${(Number(r.netPnl) || 0) >= 0 ? "✅" : "❌"} <b>${esc(r.displayName)}</b> · ₹${fmtNum(r.entryPrice, 1)} → ₹${fmtNum(r.exitPrice, 1)} (${signedPct(r.pnlPct)}) · ${esc(r.exitReason)} · Net <b>${signedRs(r.netPnl)}</b>`);
+      } else {
+        const why = r.status === "FLOW_SKIPPED" ? (FLOW_REASON_TEXT[r.flowEvents?.filter((e) => e.type === "BLOCKED").at(-1)?.reason] || "OI flow") : r.status;
+        lines.push(`⏸️ <b>${esc(r.displayName)}</b> · ${esc(why)}`);
+      }
+    }
+    const cmp = compareStrategies(loadPredictorPaperTrades({ limit: 5000 }));
+    lines.push(`⚖️ Paired to date (${cmp.days} day${cmp.days === 1 ? "" : "s"}): OI-ADJUSTED <b>${signedRs(cmp.oi.netPnl)}</b> · BASE <b>${signedRs(cmp.base.netPnl)}</b>`);
+  }
+
   lines.push(
-    `📈 All-Time Paper (1L): <b>${signedRs(allNet)}</b> · ${allRows.length} closed · Win Rate ${allWr}% (${allWins}/${allRows.length})`
+    `📈 All-Time BASE Paper (1L): <b>${signedRs(allNet)}</b> · ${allRows.length} closed · Win Rate ${allWr}% (${allWins}/${allRows.length})`
   );
   const url = predictorPageUrl();
   if (url) lines.push(`🔗 <a href="${esc(url)}">Analyze Full Paper Log</a>`);
 
   setMeta(META_EOD_SENT, targetDate);
   await telegram(lines);
-  return { ok: true, dateIst: targetDate, count: dayRows.length, closed: closed.length, noTrigger: noTrig.length, dayNet };
+  return {
+    ok: true, dateIst: targetDate, count: dayRows.length, closed: closed.length, noTrigger: noTrig.length, dayNet,
+    oiDayNet: summarizeRows(oiRows).netPnl,
+  };
 }
 
 /* ---------- Scheduler & Fallback Poller ---------- */
@@ -593,7 +788,18 @@ async function pollStep() {
       }
     }
 
-    // 2. Fallback REST quotes for WATCHING / OPEN trades when ticks are absent or stale
+    // 2. Refresh live OI flow from the latest intraday snapshots
+    if (now.minutes >= 9 * 60 && now.minutes <= 15 * 60 + 35) {
+      const fresh = refreshFlow(now.dateIst);
+      if (now.minutes >= SYNC_START_MINS && now.minutes < ENTRY_CUTOFF_MINS) ensureOiTwins();
+      if (fresh) {
+        for (const t of todayTrades) {
+          if (isOi(t) && t.status === "OPEN" && now.minutes < EOD_EXIT_MINS) manageWithFlow(t, now);
+        }
+      }
+    }
+
+    // 3. Fallback REST quotes for WATCHING / OPEN trades when ticks are absent or stale
     const active = todayTrades.filter((t) => t.status === "WATCHING" || t.status === "OPEN");
     if (active.length && now.minutes >= 9 * 60 + 15 && now.minutes <= 15 * 60 + 30) {
       const needPoll = !isTickerConnected()
@@ -629,7 +835,8 @@ async function pollStep() {
       let changed = false;
       for (const t of todayTrades) {
         if (t.status === "WATCHING") {
-          t.status = t.everGapBlocked ? "GAP_SKIPPED" : "NO_TRIGGER";
+          t.status = t.everFlowBlocked ? "FLOW_SKIPPED" : t.everGapBlocked ? "GAP_SKIPPED" : "NO_TRIGGER";
+          if (t.flowBlocked) t.flowBlocked = null;
           t.eodClosePrice = t.lastLtp || null;
           t.exitTimeIst = now.hms;
           t.exitReason = t.status;
@@ -688,7 +895,8 @@ function summarizeRows(rows) {
     closedTrades: n,
     openTrades: rows.filter((r) => r.status === "OPEN").length,
     watchingTrades: rows.filter((r) => r.status === "WATCHING").length,
-    noTrigger: rows.filter((r) => r.status === "NO_TRIGGER" || r.status === "GAP_SKIPPED").length,
+    noTrigger: rows.filter((r) => UNTRIGGERED.has(r.status)).length,
+    flowSkipped: rows.filter((r) => r.status === "FLOW_SKIPPED").length,
     wins,
     losses: n - wins,
     winRatePct: n ? round1((wins / n) * 100) : null,
@@ -702,32 +910,67 @@ function summarizeRows(rows) {
   };
 }
 
-export function getPaperTrackerReport({ date = null, index = null, status = null, limit = 250 } = {}) {
+// Compares BASE and OI only on setups where both ran.
+function compareStrategies(rows) {
+  const key = (r) => `${r.dateIst}|${r.indexName}`;
+  const oiKeys = new Set(rows.filter(isOi).map(key));
+  const baseKeys = new Set(rows.filter((r) => !isOi(r)).map(key));
+  const paired = rows.filter((r) => oiKeys.has(key(r)) && baseKeys.has(key(r)));
+  const base = summarizeRows(paired.filter((r) => !isOi(r)));
+  const oi = summarizeRows(paired.filter(isOi));
+  return {
+    days: new Set(paired.map((r) => r.dateIst)).size,
+    setups: base.totalLogged,
+    base,
+    oi,
+    netDiff: round2(oi.netPnl - base.netPnl),
+  };
+}
+
+export function getPaperTrackerReport({ date = null, index = null, status = null, strategy = null, limit = 250 } = {}) {
   const today = istParts().dateIst;
-  const rows = loadPredictorPaperTrades({ date, index, status, limit });
+  const rows = loadPredictorPaperTrades({ date, index, status, strategy, limit });
   // Overlay live in-memory LTP/peak for today's active rows
   const liveById = new Map(todayTrades.map((t) => [t.id, t]));
-  const merged = rows.map((r) => liveById.get(r.id) || r);
+  const merged = rows.map((r) => {
+    const row = liveById.get(r.id) || r;
+    return row.strategy ? row : { ...row, strategy: "BASE" };
+  });
+  const base = merged.filter((r) => !isOi(r));
+  const oi = merged.filter(isOi);
 
   const byIndex = {};
   for (const idx of TRACKED_INDICES) {
-    byIndex[idx] = summarizeRows(merged.filter((r) => r.indexName === idx));
+    byIndex[idx] = summarizeRows(base.filter((r) => r.indexName === idx));
   }
   const byTier = {
-    aPlus: summarizeRows(merged.filter((r) => r.isAPlus)),
-    strong: summarizeRows(merged.filter((r) => Math.abs(Number(r.regimeScore) || 0) >= STRONG_SCORE)),
-    directional: summarizeRows(merged.filter((r) => Math.abs(Number(r.regimeScore) || 0) >= MIN_DIRECTIONAL_SCORE)),
-    pe: summarizeRows(merged.filter((r) => r.side === "PE")),
-    ce: summarizeRows(merged.filter((r) => r.side === "CE")),
-    expiry: summarizeRows(merged.filter((r) => r.isExpiryDay)),
+    aPlus: summarizeRows(base.filter((r) => r.isAPlus)),
+    strong: summarizeRows(base.filter((r) => Math.abs(Number(r.regimeScore) || 0) >= STRONG_SCORE)),
+    directional: summarizeRows(base.filter((r) => Math.abs(Number(r.regimeScore) || 0) >= MIN_DIRECTIONAL_SCORE)),
+    pe: summarizeRows(base.filter((r) => r.side === "PE")),
+    ce: summarizeRows(base.filter((r) => r.side === "CE")),
+    expiry: summarizeRows(base.filter((r) => r.isExpiryDay)),
   };
+
+  if (!flowState || flowState.dateIst !== today) refreshFlow(today);
+  const liveFlow = {};
+  for (const idx of TRACKED_INDICES) {
+    const f = flowRead(flowState, idx);
+    if (f) liveFlow[idx] = flowRecord(f);
+  }
 
   return {
     ok: true,
     todayDate: today,
     paperOnly: true,
-    summary: summarizeRows(merged),
-    todaySummary: summarizeRows(merged.filter((r) => r.dateIst === today)),
+    summary: summarizeRows(base),
+    todaySummary: summarizeRows(base.filter((r) => r.dateIst === today)),
+    oiSummary: summarizeRows(oi),
+    oiTodaySummary: summarizeRows(oi.filter((r) => r.dateIst === today)),
+    comparison: compareStrategies(merged),
+    liveFlow,
+    flowRules: FLOW_RULES,
+    flowReasons: FLOW_REASON_TEXT,
     byIndex,
     byTier,
     trades: merged,
@@ -739,14 +982,17 @@ function csvCell(v) {
   return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 
-export function paperTradesCsvLines({ date = null, index = null } = {}) {
-  const rows = loadPredictorPaperTrades({ date, index, limit: 5000 });
+export function paperTradesCsvLines({ date = null, index = null, strategy = null } = {}) {
+  const rows = loadPredictorPaperTrades({ date, index, strategy, limit: 5000 });
   const header = [
     "date_ist", "index", "tradingsymbol", "expiry", "is_expiry_day", "side", "strike", "moneyness",
     "regime_bias", "regime_score", "is_a_plus", "quantity", "trigger_price", "open_price", "gap_pct",
     "gap_blocked", "status", "entry_price", "entry_time_ist", "initial_sl", "final_sl", "target_3x",
     "peak_price", "peak_time_ist", "peak_gain_pct", "min_price", "max_drawdown_pct",
     "exit_price", "exit_time_ist", "exit_reason", "gross_pnl", "charges", "net_pnl", "pnl_pct",
+    "strategy", "entry_gate", "flow_blocked", "flow_sl_tightened",
+    "entry_flow_balance", "entry_recent_flow", "entry_call_oi_chg", "entry_put_oi_chg", "entry_pcr", "entry_pcr_chg",
+    "entry_straddle_chg_pct", "entry_above_vwap", "exit_flow_balance", "exit_recent_flow", "exit_pcr", "exit_straddle_chg_pct",
   ];
   const lines = [header.join(",") + "\n"];
   for (const r of rows) {
@@ -756,6 +1002,11 @@ export function paperTradesCsvLines({ date = null, index = null } = {}) {
       r.everGapBlocked ? 1 : 0, r.status, r.entryPrice, r.entryTimeIst, r.initialStopLoss, r.stopLoss, r.targetPrice,
       r.peakPrice, r.peakTimeIst, r.peakGainPct, r.minPrice, r.maxDrawdownPct,
       r.exitPrice, r.exitTimeIst, r.exitReason, r.grossPnl, r.charges, r.netPnl, r.pnlPct,
+      strategyOf(r), r.entryGate, r.everFlowBlocked ? 1 : 0, r.flowTightened ? 1 : 0,
+      r.entryFlow?.flowBalance, r.entryFlow?.recentFlowBalance, r.entryFlow?.callOiChange, r.entryFlow?.putOiChange,
+      r.entryFlow?.pcr, r.entryFlow?.pcrChange, r.entryFlow?.straddleFromOpenPct,
+      r.entryFlow?.aboveVwap === null || r.entryFlow?.aboveVwap === undefined ? "" : (r.entryFlow.aboveVwap ? 1 : 0),
+      r.exitFlow?.flowBalance, r.exitFlow?.recentFlowBalance, r.exitFlow?.pcr, r.exitFlow?.straddleFromOpenPct,
     ].map(csvCell).join(",") + "\n");
   }
   return lines;

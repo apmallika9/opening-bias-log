@@ -199,7 +199,8 @@ CREATE TABLE IF NOT EXISTS predictor_paper_trades (
   pnl_pct REAL,
   eod_close_price REAL,
   payload_json TEXT,
-  updated_at_ist TEXT
+  updated_at_ist TEXT,
+  strategy TEXT DEFAULT 'BASE'
 );
 CREATE INDEX IF NOT EXISTS idx_predictor_paper_date ON predictor_paper_trades (date_ist, index_name);
 CREATE INDEX IF NOT EXISTS idx_predictor_paper_status ON predictor_paper_trades (status);
@@ -290,10 +291,11 @@ const MIGRATED_COLUMNS = [
   ["bias_signals", "target_alert_sent", "INTEGER DEFAULT 0"],
   ["bias_signals", "last_continue_ms", "INTEGER DEFAULT 0"],
   ["bias_signals", "details_json", "TEXT"],
+  ["predictor_paper_trades", "strategy", "TEXT DEFAULT 'BASE'"],
 ];
 
 function migrateSchema() {
-  for (const table of ["bias_signals"]) {
+  for (const table of ["bias_signals", "predictor_paper_trades"]) {
     const cols = new Set(db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name));
     for (const [t, col, type] of MIGRATED_COLUMNS) {
       if (t === table && !cols.has(col)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${type}`);
@@ -594,6 +596,14 @@ export function readSnapshotRowsForDate(date) {
   }));
 }
 
+// Snapshots for one IST day stored after afterId, oldest first, for incremental consumers.
+export function readSnapshotsAfter(date, afterId = 0) {
+  if (!getDb()) return [];
+  return db.prepare("SELECT id, payload_json FROM intraday_snapshots WHERE date_ist = ? AND id > ? ORDER BY id ASC")
+    .all(date, afterId)
+    .map((r) => ({ id: r.id, payload: parseJsonOrNull(r.payload_json) }));
+}
+
 // Distinct IST days that have stored snapshots, newest first.
 export function listSnapshotDates() {
   if (!getDb()) return null;
@@ -884,7 +894,7 @@ export function upsertPredictorPaperTrade(t) {
       status, entry_price, entry_time_ist, initial_stop_loss, stop_loss, target_price,
       exit_price, exit_time_ist, exit_reason, peak_price, peak_time_ist, peak_gain_pct,
       min_price, max_drawdown_pct, gross_pnl, charges, net_pnl, pnl_pct, eod_close_price,
-      payload_json, updated_at_ist
+      payload_json, updated_at_ist, strategy
     ) VALUES (
       @id, @date_ist, @index_name, @exchange, @instrument_token, @tradingsymbol, @expiry, @is_expiry_day,
       @side, @strike, @moneyness, @is_itm, @regime_bias, @regime_score, @is_a_plus,
@@ -892,7 +902,7 @@ export function upsertPredictorPaperTrade(t) {
       @status, @entry_price, @entry_time_ist, @initial_stop_loss, @stop_loss, @target_price,
       @exit_price, @exit_time_ist, @exit_reason, @peak_price, @peak_time_ist, @peak_gain_pct,
       @min_price, @max_drawdown_pct, @gross_pnl, @charges, @net_pnl, @pnl_pct, @eod_close_price,
-      @payload_json, @updated_at_ist
+      @payload_json, @updated_at_ist, @strategy
     )
     ON CONFLICT(id) DO UPDATE SET
       exchange = excluded.exchange,
@@ -934,8 +944,10 @@ export function upsertPredictorPaperTrade(t) {
       pnl_pct = excluded.pnl_pct,
       eod_close_price = excluded.eod_close_price,
       payload_json = excluded.payload_json,
-      updated_at_ist = excluded.updated_at_ist
+      updated_at_ist = excluded.updated_at_ist,
+      strategy = excluded.strategy
   `).run({
+    strategy: t.strategy === "OI" ? "OI" : "BASE",
     id: String(t.id),
     date_ist: str(t.dateIst),
     index_name: str(t.indexName),
@@ -983,10 +995,11 @@ export function upsertPredictorPaperTrade(t) {
   return true;
 }
 
-export function loadPredictorPaperTrades({ date = null, index = null, status = null, limit = 250 } = {}) {
+export function loadPredictorPaperTrades({ date = null, index = null, status = null, strategy = null, limit = 250 } = {}) {
   if (!getDb()) return [];
   const where = [];
   const params = [];
+  if (strategy) { where.push("COALESCE(strategy, 'BASE') = ?"); params.push(String(strategy).toUpperCase()); }
   if (date) { where.push("date_ist = ?"); params.push(String(date)); }
   if (index) { where.push("index_name = ?"); params.push(String(index).toUpperCase()); }
   if (status) { where.push("status = ?"); params.push(String(status).toUpperCase()); }

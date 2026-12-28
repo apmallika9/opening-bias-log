@@ -678,7 +678,14 @@
           <button id="refresh-paper-log" type="button">🔄 Reload Paper Log</button>
         </span>
       </h2>
+      <div class="bt-summary" id="paper-flow"></div>
+      <div class="bt-summary" id="paper-compare"></div>
       <div class="bt-summary" id="paper-summary"></div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;" id="paper-strategy">
+        <button type="button" class="pill-btn active" data-ps="BOTH">Both Strategies</button>
+        <button type="button" class="pill-btn" data-ps="BASE">Base</button>
+        <button type="button" class="pill-btn" data-ps="OI">🧭 OI-Adjusted</button>
+      </div>
       <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px;" id="paper-filters">
         <button type="button" class="pill-btn active" data-pf="ALL">All</button>
         <button type="button" class="pill-btn" data-pf="TODAY">Today</button>
@@ -699,14 +706,16 @@
               <th>Entry → Peak → Exit</th>
               <th class="num">Peak %</th>
               <th class="num">Net P&amp;L (1L)</th>
+              <th>OI Flow at Entry</th>
               <th>Exit / Notes</th>
             </tr>
           </thead>
-          <tbody id="paper-log-body"><tr><td colspan="9" class="empty">Loading auto paper trade log…</td></tr></tbody>
+          <tbody id="paper-log-body"><tr><td colspan="10" class="empty">Loading auto paper trade log…</td></tr></tbody>
         </table>
       </div>
       <p class="note">
         <strong>100% Paper-Only</strong> (zero live Kite orders). Every trading day at <code>09:16 IST</code>, the server automatically tracks Directional (<code>|Score| ≥ 25</code>) top picks across NIFTY, BANK NIFTY &amp; SENSEX in SQLite (<code>predictor_paper_trades</code>), logs <code>PDH + 1</code> breakouts (12s hold + <code>&gt; +15%</code> gap guard), auto-trails SL (<code>-25%</code> initial → Cost at <code>+30%</code> → <code>+50%</code> at <code>2x</code> · <code>3x</code> cap · <code>15:25 IST</code> EOD exit), and sends Telegram alerts on Watchlist, Entry, Milestones, Exit, and <code>15:32 IST</code> EOD Summary.
+        <br><strong>🧭 OI-Adjusted</strong> runs the same setups with live OI checks: it enters only when the day's put-vs-call OI flow supports the trade (balance ≥ <code>0.20</code> in its direction), futures are on the right side of VWAP, and premiums aren't decaying without strong OI support. While open, weakening flow tightens the SL to <code>15%</code> below LTP, and a confirmed reversal exits (<code>OI_REVERSAL</code>). Flow balance runs from <code>-1</code> (bearish) to <code>+1</code> (bullish).
       </p>
     </section>
 
@@ -760,6 +769,7 @@
     let backtestData = null;
     let paperLogData = null;
     let paperFilter = "ALL";
+    let paperStrategy = "BOTH";
     let executorStatus = null;
     let formDirty = false;
     let formBusy = false;
@@ -1948,6 +1958,47 @@
       renderPaperLog();
     });
 
+    $("paper-strategy").addEventListener("click", (e) => {
+      const btn = e.target.closest("button[data-ps]");
+      if (!btn) return;
+      paperStrategy = btn.dataset.ps || "BOTH";
+      document.querySelectorAll("#paper-strategy button[data-ps]").forEach((b) => {
+        b.classList.toggle("active", b.dataset.ps === paperStrategy);
+      });
+      renderPaperLog();
+    });
+
+    const fmtBal = (n) => (n === null || n === undefined || !Number.isFinite(Number(n)) ? "—" : `${Number(n) > 0 ? "+" : ""}${Number(n).toFixed(2)}`);
+    const flowTone = (f) => (f?.flowBias === "BULLISH" ? "pos" : f?.flowBias === "BEARISH" ? "neg" : "");
+    const fmtOiChg = (n) => {
+      const v = Number(n) || 0; const a = Math.abs(v); const sg = v < 0 ? "−" : "+";
+      return a >= 1e7 ? `${sg}${(a / 1e7).toFixed(2)}Cr` : a >= 1e5 ? `${sg}${(a / 1e5).toFixed(1)}L` : `${sg}${Math.round(a / 1e3)}K`;
+    };
+    const flowDetail = (f) => `PE ${fmtOiChg(f.putOiChange)} · CE ${fmtOiChg(f.callOiChange)}`
+      + (f.pcr !== null && f.pcr !== undefined ? ` · PCR ${fmt(f.pcrBase, 2)}→${fmt(f.pcr, 2)}` : "")
+      + (f.straddleFromOpenPct !== null && f.straddleFromOpenPct !== undefined ? ` · Straddle ${Number(f.straddleFromOpenPct) > 0 ? "+" : ""}${fmt(f.straddleFromOpenPct, 1)}%` : "")
+      + (f.aboveVwap === null || f.aboveVwap === undefined ? "" : ` · VWAP ${f.aboveVwap ? "▲" : "▼"}`);
+
+    function renderPaperFlow() {
+      const flows = Object.values(paperLogData.liveFlow || {});
+      $("paper-flow").innerHTML = flows.map((f) => `
+        <div class="bt-kpi" style="flex:1 1 260px;">
+          <div class="bk-lbl">${escapeHtml(f.index)} OI Flow · ${escapeHtml(String(f.timeIst || "").slice(0, 5))}${f.stale ? " (last)" : ""}</div>
+          <div class="bk-val ${flowTone(f)}">${escapeHtml(f.flowBias)} ${fmtBal(f.flowBalance)} <span style="font-size:0.78rem;color:var(--muted);">15m ${fmtBal(f.recentFlowBalance)}</span></div>
+          <div style="font-size:0.74rem;color:var(--muted);margin-top:2px;">${flowDetail(f)}</div>
+        </div>`).join("");
+
+      const c = paperLogData.comparison;
+      if (!c || !c.setups) {
+        $("paper-compare").innerHTML = `<div class="bt-kpi" style="flex:1 1 100%;"><div class="bk-lbl">Base vs OI-Adjusted</div><div style="font-size:0.82rem;color:var(--muted);margin-top:2px;">Comparison starts with the next session's setups.</div></div>`;
+        return;
+      }
+      const tone = (n) => (n > 0 ? "pos" : n < 0 ? "neg" : "");
+      const cell = (lbl, s) => `<div class="bt-kpi"><div class="bk-lbl">${lbl}</div><div class="bk-val ${tone(s.netPnl)}">${fmtPaperRs(s.netPnl || 0)}</div><div style="font-size:0.74rem;color:var(--muted);">${s.closedTrades} trade${s.closedTrades === 1 ? "" : "s"}${s.winRatePct !== null ? ` · ${s.winRatePct}% win` : ""}${s.flowSkipped ? ` · ${s.flowSkipped} held by OI` : ""}</div></div>`;
+      $("paper-compare").innerHTML = cell(`Base · ${c.setups} paired setups`, c.base) + cell("🧭 OI-Adjusted", c.oi)
+        + `<div class="bt-kpi"><div class="bk-lbl">OI-Adjusted Difference</div><div class="bk-val ${tone(c.netDiff)}">${fmtPaperRs(c.netDiff || 0)}</div><div style="font-size:0.74rem;color:var(--muted);">${c.days} day${c.days === 1 ? "" : "s"}</div></div>`;
+    }
+
     function fmtPaperRs(n) {
       if (n === null || n === undefined || !Number.isFinite(Number(n))) return "—";
       const v = Math.round(Number(n));
@@ -1959,14 +2010,17 @@
       const bodyEl = $("paper-log-body");
       if (!paperLogData || !paperLogData.ok) {
         summaryEl.innerHTML = "";
-        bodyEl.innerHTML = `<tr><td colspan="9" class="empty">Paper trade log unavailable.</td></tr>`;
+        bodyEl.innerHTML = `<tr><td colspan="10" class="empty">Paper trade log unavailable.</td></tr>`;
         return;
       }
-      const s = paperLogData.summary || {};
+      renderPaperFlow();
+      const s = (paperStrategy === "OI" ? paperLogData.oiSummary : paperLogData.summary) || {};
+      const sLbl = paperStrategy === "OI" ? "OI" : "Base";
+      const reasons = paperLogData.flowReasons || {};
       const today = paperLogData.todayDate;
       const netTone = (s.netPnl || 0) > 0 ? "pos" : (s.netPnl || 0) < 0 ? "neg" : "";
       summaryEl.innerHTML = `
-        <div class="bt-kpi"><div class="bk-lbl">Logged / Closed</div><div class="bk-val">${s.totalLogged || 0} / ${s.closedTrades || 0}</div></div>
+        <div class="bt-kpi"><div class="bk-lbl">${sLbl} Logged / Closed</div><div class="bk-val">${s.totalLogged || 0} / ${s.closedTrades || 0}</div></div>
         <div class="bt-kpi"><div class="bk-lbl">Active Now</div><div class="bk-val">${(s.openTrades || 0)} Open · ${(s.watchingTrades || 0)} Watch</div></div>
         <div class="bt-kpi"><div class="bk-lbl">Win Rate</div><div class="bk-val">${s.winRatePct !== null && s.winRatePct !== undefined ? `${s.winRatePct}% (${s.wins}/${s.closedTrades})` : "—"}</div></div>
         <div class="bt-kpi"><div class="bk-lbl">Big Moves</div><div class="bk-val">${s.big50 || 0} (+50%) · ${s.dbl100 || 0} (2x)</div></div>
@@ -1975,14 +2029,17 @@
       `;
 
       const rows = (paperLogData.trades || []).filter((t) => {
+        if (paperStrategy !== "BOTH" && (t.strategy || "BASE") !== paperStrategy) return false;
         if (paperFilter === "TODAY") return t.dateIst === today;
         if (paperFilter === "APLUS") return Boolean(t.isAPlus);
         if (paperFilter === "NIFTY" || paperFilter === "BANKNIFTY" || paperFilter === "SENSEX") return t.indexName === paperFilter;
         return true;
-      });
+      }).sort((a, b) => String(b.dateIst).localeCompare(String(a.dateIst))
+        || VALID.indexOf(a.indexName) - VALID.indexOf(b.indexName)
+        || String(a.strategy || "BASE").localeCompare(String(b.strategy || "BASE")));
 
       if (!rows.length) {
-        bodyEl.innerHTML = `<tr><td colspan="9" class="empty">No paper trades logged yet for this filter. Auto-tracking starts automatically at 09:16 IST on trading days.</td></tr>`;
+        bodyEl.innerHTML = `<tr><td colspan="10" class="empty">No paper trades logged yet for this filter. Auto-tracking starts automatically at 09:16 IST on trading days.</td></tr>`;
         return;
       }
 
@@ -2001,24 +2058,33 @@
         const peakPctStr = t.peakGainPct !== null && t.peakGainPct !== undefined ? `+${Number(t.peakGainPct).toFixed(1)}%` : "—";
         const pnlTone = (Number(t.netPnl) || 0) > 0 ? "pos" : (Number(t.netPnl) || 0) < 0 ? "neg" : "";
         const gapStr = t.gapPct !== null && t.gapPct !== undefined ? `${Number(t.gapPct) >= 0 ? "+" : ""}${Number(t.gapPct).toFixed(1)}%` : "—";
+        const lastBlock = (t.flowEvents || []).filter((ev) => ev.type === "BLOCKED").at(-1)?.reason;
         const notes = t.status === "CLOSED"
-          ? `${escapeHtml(t.exitReason || "CLOSED")} @ ${escapeHtml(t.exitTimeIst || "")}`
+          ? `${escapeHtml(t.exitReason || "CLOSED")} @ ${escapeHtml(t.exitTimeIst || "")}${t.flowTightened ? " · SL tightened" : ""}`
           : t.status === "OPEN"
-            ? `SL ${fmtRs(t.stopLoss, 1)} · Entered ${escapeHtml(t.entryTimeIst || "")}`
-            : t.gapBlocked ? `⚠️ Gap > +15% (wait pullback)`
-              : t.status === "WATCHING" ? `Waiting ≥ ${fmtRs(t.triggerPrice, 1)}`
-                : escapeHtml(t.exitReason || t.status);
+            ? `SL ${fmtRs(t.stopLoss, 1)} · Entered ${escapeHtml(t.entryTimeIst || "")}${t.flowState && t.flowState !== "OK" ? ` · Flow ${escapeHtml(t.flowState.toLowerCase())}` : ""}`
+            : t.status === "FLOW_SKIPPED" ? escapeHtml(reasons[lastBlock] || "Held by OI flow")
+              : t.flowBlocked ? `⏸️ ${escapeHtml(reasons[t.flowBlocked] || t.flowBlocked)}`
+                : t.gapBlocked ? `⚠️ Gap > +15% (wait pullback)`
+                  : t.status === "WATCHING" ? `Waiting ≥ ${fmtRs(t.triggerPrice, 1)}`
+                    : escapeHtml(t.exitReason || t.status);
+        const f = t.entryFlow || t.blockedFlow;
+        const flowCell = f
+          ? `<strong class="${flowTone(f)}">${escapeHtml(f.flowBias)} ${fmtBal(f.flowBalance)}</strong>${t.entryFlow ? "" : " (held)"}<div style="font-size:0.72rem;color:var(--muted);">${flowDetail(f)}</div>`
+          : "—";
+        const stratTag = t.strategy === "OI" ? `<span class="verdict watch">🧭 OI</span>` : `<span class="verdict" style="border:1px solid var(--border);">BASE</span>`;
 
         return `
           <tr>
             <td><strong>${escapeHtml(t.dateIst)}</strong></td>
-            <td><strong>${escapeHtml(t.displayName || t.tradingsymbol)}</strong><div style="font-size:0.75rem;color:var(--muted);">${escapeHtml(t.moneyness || "")}${t.isExpiryDay ? " · 0DTE" : ""} · ${t.quantity || "—"} qty</div></td>
+            <td>${stratTag} <strong>${escapeHtml(t.displayName || t.tradingsymbol)}</strong><div style="font-size:0.75rem;color:var(--muted);">${escapeHtml(t.moneyness || "")}${t.isExpiryDay ? " · 0DTE" : ""} · ${t.quantity || "—"} qty</div></td>
             <td>${tier} <span style="font-size:0.78rem;color:var(--muted);">${escapeHtml(t.regimeBias || "")} (${scoreStr})</span></td>
             <td class="num">${fmtRs(t.triggerPrice, 1)}<div style="font-size:0.74rem;color:var(--muted);">Gap ${gapStr}</div></td>
             <td><span class="verdict ${statusTone}">${escapeHtml(t.status)}</span></td>
             <td>${entryStr} → ${peakStr} → ${exitOrLtp}</td>
             <td class="num"><strong>${peakPctStr}</strong></td>
             <td class="num"><strong class="${pnlTone}">${t.status === "OPEN" || t.status === "CLOSED" ? fmtPaperRs(t.netPnl) : "—"}</strong></td>
+            <td style="font-size:0.8rem;min-width:170px;">${flowCell}</td>
             <td style="font-size:0.78rem;color:var(--muted);">${notes}</td>
           </tr>
         `;

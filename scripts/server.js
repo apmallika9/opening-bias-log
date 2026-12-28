@@ -244,6 +244,11 @@ const server = http.createServer(async (req, res) => {
       send(res, 400, { ok: false, error: "index must be NIFTY, BANKNIFTY or SENSEX" });
       return;
     }
+    const strategy = q.get("strategy") ? q.get("strategy").toUpperCase() : null;
+    if (strategy && strategy !== "BASE" && strategy !== "OI") {
+      send(res, 400, { ok: false, error: "strategy must be BASE or OI" });
+      return;
+    }
     if ((q.get("format") || "").toLowerCase() === "csv") {
       const stamp = new Date().toISOString().slice(0, 10);
       res.writeHead(200, {
@@ -252,13 +257,13 @@ const server = http.createServer(async (req, res) => {
         "Content-Disposition": `attachment; filename="paper-trades-${stamp}.csv"`,
         "Cache-Control": "no-store",
       });
-      for (const line of paperTradesCsvLines({ date, index })) res.write(line);
+      for (const line of paperTradesCsvLines({ date, index, strategy })) res.write(line);
       res.end();
       return;
     }
     const status = q.get("status") || null;
     const limit = Math.min(Math.max(Number(q.get("limit")) || 250, 1), 5000);
-    send(res, 200, getPaperTrackerReport({ date, index, status, limit }));
+    send(res, 200, getPaperTrackerReport({ date, index, status, strategy, limit }));
     return;
   }
 
