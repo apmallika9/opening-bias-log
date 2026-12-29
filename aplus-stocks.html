@@ -39,17 +39,19 @@
     .section-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10px; align-items: center; margin: 28px 0 14px; }
     .section-head h2 { font-size: 1.15rem; }
     .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
-    @media (max-width: 1200px) { .grid { grid-template-columns: 1fr; } }
-    .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; overflow-x: auto; }
+    .grid > * { min-width: 0; }
+    @media (max-width: 1200px) { .grid { grid-template-columns: 1fr; } .card { overflow-x: auto; } }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 12px; overflow-x: hidden; min-width: 0; }
     .card h3 { font-size: 1.02rem; margin-bottom: 10px; }
     .card.bull h3 { color: var(--ok); }
     .card.bear h3 { color: var(--bad); }
-    table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; font-size: 0.84rem; }
-    th, td { padding: 8px 6px; text-align: right; border-bottom: 1px solid var(--border); white-space: nowrap; }
-    th { color: var(--muted); font-size: 0.68rem; text-transform: uppercase; letter-spacing: 0.04em; }
+    table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; font-size: 12px; }
+    th, td { padding: 6px 8px; font-size: 12px; text-align: right; border-bottom: 1px solid var(--border); white-space: nowrap; }
+    th { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: 0.02em; white-space: normal; line-height: 1.2; }
+    td.name, td.name small { white-space: normal; }
     th:first-child, td:first-child, th:last-child, td:last-child { text-align: left; }
     td.name { font-weight: 800; }
-    td.name small { display: block; color: var(--muted); font-weight: 400; font-size: 0.72rem; }
+    td.name small { display: block; color: var(--muted); font-weight: 600; font-size: 12px; }
     .up { color: var(--ok); } .down { color: var(--bad); }
     .err { color: var(--bad); margin-top: 10px; }
     .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 0.72rem; font-weight: 800; }
@@ -101,15 +103,15 @@
       <section class="card bull">
         <h3>Top 10 A+ Strong Bullish · Watch CE</h3>
         <table>
-          <thead><tr><th>Rank &amp; Symbol</th><th>Prior Close (% Chg)</th><th>Fut OI Δ%</th><th>CLV %</th><th>FII &amp; Opt OI</th><th>Entry Trigger (&gt; PDH)</th><th>Stop-Loss</th><th>Live Status</th></tr></thead>
-          <tbody id="bull"><tr><td colspan="8">Loading…</td></tr></tbody>
+          <thead><tr><th>Rank &amp; Symbol</th><th>Prior Close</th><th>OI Δ%</th><th>CLV</th><th>Entry Trigger</th><th>Stop-Loss</th><th>Actual / Verdict</th></tr></thead>
+          <tbody id="bull"><tr><td colspan="7">Loading…</td></tr></tbody>
         </table>
       </section>
       <section class="card bear">
         <h3>Top 10 A+ Strong Bearish · Watch PE</h3>
         <table>
-          <thead><tr><th>Rank &amp; Symbol</th><th>Prior Close (% Chg)</th><th>Fut OI Δ%</th><th>CLV %</th><th>FII &amp; Opt OI</th><th>Entry Trigger (&lt; PDL)</th><th>Stop-Loss</th><th>Live Status</th></tr></thead>
-          <tbody id="bear"><tr><td colspan="8">Loading…</td></tr></tbody>
+          <thead><tr><th>Rank &amp; Symbol</th><th>Prior Close</th><th>OI Δ%</th><th>CLV</th><th>Entry Trigger</th><th>Stop-Loss</th><th>Actual / Verdict</th></tr></thead>
+          <tbody id="bear"><tr><td colspan="7">Loading…</td></tr></tbody>
         </table>
       </section>
     </div>
@@ -133,15 +135,15 @@
         <section class="card bull">
           <h3>Top 10 Bullish · Predicted vs Actual</h3>
           <table>
-            <thead><tr><th>Symbol</th><th>Predicted Trigger &amp; SL</th><th>Actual Open / High / Low / Close</th><th>Peak Move % Beyond Trigger</th><th>Verdict</th></tr></thead>
-            <tbody id="auditBull"><tr><td colspan="5">Loading…</td></tr></tbody>
+            <thead><tr><th>Symbol</th><th>Entry Trigger</th><th>Stop-Loss</th><th>Actual / Verdict</th></tr></thead>
+            <tbody id="auditBull"><tr><td colspan="4">Loading…</td></tr></tbody>
           </table>
         </section>
         <section class="card bear">
           <h3>Top 10 Bearish · Predicted vs Actual</h3>
           <table>
-            <thead><tr><th>Symbol</th><th>Predicted Trigger &amp; SL</th><th>Actual Open / High / Low / Close</th><th>Peak Move % Beyond Trigger</th><th>Verdict</th></tr></thead>
-            <tbody id="auditBear"><tr><td colspan="5">Loading…</td></tr></tbody>
+            <thead><tr><th>Symbol</th><th>Entry Trigger</th><th>Stop-Loss</th><th>Actual / Verdict</th></tr></thead>
+            <tbody id="auditBear"><tr><td colspan="4">Loading…</td></tr></tbody>
           </table>
         </section>
       </div>
@@ -163,27 +165,49 @@
       if (v.startsWith("Waiting") || v === "Watching") return "wait";
       return "pending";
     }
+    function compactBadge(r) {
+      const fii = String(r.fiiLabel || "");
+      const opt = String(r.optOiLabel || "");
+      const fiiMark = fii.includes("Tailwind") ? "FII ✅" : fii.includes("Counter") ? "FII ⚠️" : "FII ·";
+      const optMark = opt.includes("Writing") ? "Opt ✅" : "Opt ·";
+      const score = r.aplusScore == null || !Number.isFinite(Number(r.aplusScore)) ? "—" : String(Math.round(Number(r.aplusScore)));
+      return `${fiiMark} · ${optMark} · ${score}`;
+    }
+    function shortVerdict(verdict) {
+      const v = String(verdict || "PENDING");
+      if (v.startsWith("Won")) return "Won";
+      if (v.startsWith("Failed")) return "Failed";
+      if (v.startsWith("Skipped")) return "Skipped";
+      if (v.startsWith("SL")) return "SL";
+      if (v.startsWith("ACTIVE")) return "Active";
+      if (v.startsWith("Waiting") || v === "Watching") return "Watching";
+      return v;
+    }
+    function actualVerdict(r, pendingLabel) {
+      const verdict = r.verdict && r.verdict !== "PENDING" ? r.verdict : (pendingLabel || r.liveStatus || "Watching");
+      const actual = r.sessionHigh == null ? "—" : `H ${fmt(r.sessionHigh)} · L ${fmt(r.sessionLow)} · C ${fmt(r.sessionClose)}`;
+      const peak = r.peakMoveFromTriggerPct == null ? "" : ` · ${signed(r.peakMoveFromTriggerPct)}%`;
+      return `<span class="badge ${badgeClass(verdict)}" title="${verdict}">${shortVerdict(verdict)}</span><small>${actual}${peak}</small>`;
+    }
     function activeRows(list) {
-      if (!list.length) return `<tr><td colspan="8">No A+ setups</td></tr>`;
+      if (!list.length) return `<tr><td colspan="7">No A+ setups</td></tr>`;
       return list.map((r) => `<tr>
-        <td class="name">#${r.rank} ${r.symbol}<small>${r.fiiOptBadge || ""} · Score ${fmt(r.aplusScore, 0)}</small></td>
-        <td>₹${fmt(r.close)} <span class="${r.pctChange >= 0 ? "up" : "down"}">${signed(r.pctChange)}%</span></td>
+        <td class="name">#${r.rank} ${r.symbol}<small>${compactBadge(r)}</small></td>
+        <td>${fmt(r.close)} <span class="${r.pctChange >= 0 ? "up" : "down"}">${signed(r.pctChange)}%</span></td>
         <td>${signed(r.oiChangePct)}%</td>
-        <td>${fmt(r.clvPct, 1)}%</td>
-        <td>${r.fiiLabel || "—"}<br>${r.optOiLabel || "—"}</td>
-        <td>₹${fmt(r.entryTrigger)}</td>
-        <td>₹${fmt(r.stopLoss)}</td>
-        <td><span class="badge ${badgeClass(r.liveStatus)}">${r.liveStatus || "Watching"}</span></td>
+        <td>${fmt(r.clvPct, 0)}%</td>
+        <td>${fmt(r.entryTrigger)}</td>
+        <td>${fmt(r.stopLoss)}</td>
+        <td class="name">${actualVerdict(r, r.liveStatus || "Watching")}</td>
       </tr>`).join("");
     }
     function auditRows(list) {
-      if (!list.length) return `<tr><td colspan="5">No A+ setups</td></tr>`;
+      if (!list.length) return `<tr><td colspan="4">No A+ setups</td></tr>`;
       return list.map((r) => `<tr>
-        <td class="name">${r.symbol}<small>Rank #${r.rank}</small></td>
-        <td>Trigger ₹${fmt(r.entryTrigger)}<br>SL ₹${fmt(r.stopLoss)}</td>
-        <td>${r.sessionOpen == null ? "—" : `O ₹${fmt(r.sessionOpen)} · H ₹${fmt(r.sessionHigh)} · L ₹${fmt(r.sessionLow)} · C ₹${fmt(r.sessionClose)}`}</td>
-        <td>${r.peakMoveFromTriggerPct == null ? "—" : `${signed(r.peakMoveFromTriggerPct)}%`}</td>
-        <td><span class="badge ${badgeClass(r.verdict)}">${r.verdict || "PENDING"}</span></td>
+        <td class="name">${r.symbol}<small>${compactBadge(r)}</small></td>
+        <td>${fmt(r.entryTrigger)}</td>
+        <td>${fmt(r.stopLoss)}</td>
+        <td class="name">${actualVerdict(r)}</td>
       </tr>`).join("");
     }
     function render(d) {
