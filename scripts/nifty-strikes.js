@@ -1,4 +1,4 @@
-import { getKiteSession, istDateString } from "./kite-auth.js";
+import { getKiteAuthHeaders, getKiteSession, istDateString } from "./kite-auth.js";
 import { contractsForExpiry, fetchQuotes, loadInstruments, nearestExpiry } from "./kite-data.js";
 import { addTickListener, isTickerConnected, setNiftyStrikeTokens } from "./ws-watcher.js";
 import { esc, fmtNum, sendTelegramMessages } from "./format.js";
@@ -14,6 +14,11 @@ const MAINTENANCE_MS = 60 * 1000;
 const LIVE_TICK_WINDOW_MS = 2 * 60 * 1000;
 const SUPPORT_HOLD_MS = 30 * 1000;
 const SUPPORT_CHECK_MS = 5 * 1000;
+const KITE_HIST_BASE = "https://api.kite.trade/instruments/historical";
+const HIST_GAP_MS = 350;
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+let histChain = Promise.resolve();
+let lastHistAt = 0;
 const DEPTH = 4;
 const CE_DEPTH = 8;
 const NEAR_DEPTH = 3;
@@ -64,6 +69,8 @@ function newBook(cfg) {
     supportDate: null,
     supportByKey: new Map(),
     supportAlerts: [],
+    supportTiming: new Map(),
+    timingBusy: null,
   };
 }
 
@@ -141,7 +148,7 @@ function emptyRow(strike, type, contract) {
     instrumentToken: contract ? Number(contract.instrument_token) : null,
     price: null, open: null, high: null, low: null, close: null, changePct: null,
     volume: 0, oi: 0, bid: null, ask: null, spread: null,
-    support: null,
+    support: null, supportAtIst: null, supportMinutes: null,
   };
 }
 
@@ -194,10 +201,126 @@ function fireSupportAlert(book, row) {
   console.log(`${title}: ${alert.label} at ${row.price}`);
 }
 
+function candleMinutes(ts) {
+  const hhmm = String(ts || "").slice(11, 16);
+  const [hour, minute] = hhmm.split(":").map(Number);
+  if (!Number.isFinite(hour) || !Number.isFinite(minute)) return null;
+  return { hhmm, minutes: hour * 60 + minute };
+}
+
+function supportEndMinutes() {
+  return inMarketHours() ? istParts().minutes : MARKET_CLOSE_MINS;
+}
+
+function applySupportTiming(row, timing) {
+  if (!timing || row.support === "broken" || !row.support || row.support === "in-zone") {
+    row.supportAtIst = null;
+    row.supportMinutes = null;
+    return;
+  }
+  row.supportAtIst = timing.supportAtIst;
+  row.supportMinutes = Math.max(0, supportEndMinutes() - timing.supportAtMins);
+}
+
+function supportTimingFromCandles(book, candles) {
+  const { supportLow, supportHigh } = book.cfg;
+  let seenAbove = false;
+  let supportAt = null;
+  for (const candle of candles) {
+    const stamp = candleMinutes(candle?.[0]);
+    const high = Number(candle?.[2]);
+    const low = Number(candle?.[3]);
+    const close = Number(candle?.[4]);
+    if (!stamp || !Number.isFinite(low) || !Number.isFinite(high)) continue;
+    if (high > supportHigh || close > supportHigh) seenAbove = true;
+    if (!seenAbove) continue;
+    if (low < supportLow) return null;
+    if (!supportAt && low <= supportHigh && low >= supportLow) supportAt = stamp;
+  }
+  if (!supportAt) return null;
+  return {
+    supportAtIst: `${supportAt.hhmm} IST`,
+    supportAtMins: supportAt.minutes,
+  };
+}
+
+async function fetchMinuteCandles(token) {
+  const run = histChain.then(async () => {
+    const wait = lastHistAt + HIST_GAP_MS - Date.now();
+    if (wait > 0) await sleep(wait);
+    lastHistAt = Date.now();
+    const session = await getKiteSession();
+    const date = istDateString();
+    const url = `${KITE_HIST_BASE}/${token}/minute?from=${date}+09:15:00&to=${date}+15:30:00`;
+    const res = await fetch(url, { headers: getKiteAuthHeaders(session) });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok || body?.status !== "success") throw new Error(body?.message || `HTTP ${res.status}`);
+    return Array.isArray(body?.data?.candles) ? body.data.candles : [];
+  });
+  histChain = run.catch(() => {});
+  return run;
+}
+
+function heldSupportRows(book) {
+  return [...book.state.puts, ...book.state.calls].filter((row) => (
+    row.instrumentToken && (row.support === "held" || row.support === "support" || row.support === "testing")
+  ));
+}
+
+async function ensureSupportTiming(book) {
+  if (book.timingBusy) return book.timingBusy;
+  book.timingBusy = (async () => {
+    const today = istDateString();
+    for (const row of [...book.state.puts, ...book.state.calls]) {
+      const cached = row.instrumentToken ? book.supportTiming.get(row.instrumentToken) : null;
+      if (cached?.date === today) applySupportTiming(row, cached.timing);
+      else applySupportTiming(row, null);
+    }
+    for (const row of heldSupportRows(book)) {
+      const cached = book.supportTiming.get(row.instrumentToken);
+      if (cached?.date === today) {
+        applySupportTiming(row, cached.timing);
+        continue;
+      }
+      try {
+        const timing = supportTimingFromCandles(book, await fetchMinuteCandles(row.instrumentToken));
+        book.supportTiming.set(row.instrumentToken, { date: today, timing });
+        applySupportTiming(row, timing);
+      } catch (err) {
+        console.warn(`${book.cfg.key} support timing failed for ${row.tradingsymbol}: ${err.message}`);
+      }
+    }
+    scheduleBroadcast(book);
+  })().finally(() => { book.timingBusy = null; });
+  return book.timingBusy;
+}
+
+function supportFromDayRange(book, row) {
+  const { supportLow, supportHigh } = book.cfg;
+  const low = num(row.low);
+  const high = num(row.high);
+  const open = num(row.open);
+  if (!low || !high) return null;
+  if (low < supportLow) return high >= supportLow ? "broken" : null;
+  const tradedAbove = high > supportHigh || open > supportHigh || row.price > supportHigh;
+  if (tradedAbove && low <= supportHigh) return "held";
+  if (row.price >= supportLow && row.price <= supportHigh) return "in-zone";
+  return null;
+}
+
 function noteSupport(book, row) {
   resetSupportDay(book);
-  if (!supportEnabled(book) || !inMarketHours() || !row?.price) {
-    if (row) row.support = null;
+  if (!supportEnabled(book) || !row?.price) {
+    if (row) {
+      row.support = null;
+      applySupportTiming(row, null);
+    }
+    return;
+  }
+  if (!inMarketHours()) {
+    row.support = supportFromDayRange(book, row);
+    const cached = row.instrumentToken ? book.supportTiming.get(row.instrumentToken) : null;
+    applySupportTiming(row, cached?.date === istDateString() ? cached.timing : null);
     return;
   }
   const { supportLow, supportHigh } = book.cfg;
@@ -208,6 +331,7 @@ function noteSupport(book, row) {
     track.holdSince = null;
     track.alerted = false;
     row.support = "broken";
+    applySupportTiming(row, null);
     book.supportByKey.set(key, track);
     return;
   }
@@ -233,6 +357,7 @@ function refreshSupportHolds() {
   for (const book of Object.values(books)) {
     if (!supportEnabled(book)) continue;
     for (const row of [...book.state.puts, ...book.state.calls]) noteSupport(book, row);
+    ensureSupportTiming(book);
     scheduleBroadcast(book);
   }
 }
@@ -385,6 +510,7 @@ function refreshFromQuote(book) {
     state.updatedAtIst = istParts().hms;
     book.quoteAt = Date.now();
     state.error = null;
+    await ensureSupportTiming(book);
     scheduleBroadcast(book);
   })()
     .catch((err) => {
@@ -441,6 +567,7 @@ export async function getNiftyStrikeSnapshot(index = "NIFTY") {
   const needsQuote = !book.state.spot || !book.state.resolvedOn || (!isLive(book) && quoteIsStale(book));
   if (needsQuote) await refreshFromQuote(book);
   if (!book.state.spot) throw new Error(book.state.error || `${book.cfg.key} strike snapshot unavailable`);
+  await ensureSupportTiming(book);
   return snapshot(book);
 }
 
@@ -460,6 +587,7 @@ export function addNiftyStrikeSseClient(req, res, index = "NIFTY") {
     book.clients.delete(res);
   });
   if (!book.state.spot || (!isLive(book) && quoteIsStale(book))) refreshFromQuote(book);
+  else ensureSupportTiming(book);
 }
 
 async function maintain() {

@@ -49,6 +49,7 @@
     th:first-child, td:first-child { text-align: left; }
     td.name { font-weight: 800; }
     td.name small { display: block; color: var(--muted); font-weight: 400; font-size: 0.72rem; }
+    td.name small.hold { color: var(--warn); font-weight: 700; }
     td.price { font-weight: 800; }
     .err { color: var(--bad); margin-top: 10px; }
     .alert-box { display: none; margin-bottom: 16px; padding: 12px 16px; border-radius: 12px; border: 1px solid rgba(245, 158, 11, 0.55); background: rgba(245, 158, 11, 0.12); }
@@ -56,9 +57,14 @@
     .alert-box.expiry { border-color: rgba(248, 113, 113, 0.7); background: rgba(248, 113, 113, 0.14); }
     .alert-box strong { display: block; margin-bottom: 4px; }
     .alert-box ul { margin: 6px 0 0 18px; }
-    tr.support td { background: rgba(245, 158, 11, 0.16); }
-    tr.testing td { background: rgba(245, 158, 11, 0.08); }
-    .tag { display: inline-block; margin-left: 6px; padding: 1px 6px; border-radius: 999px; font-size: 0.68rem; font-weight: 800; color: var(--warn); border: 1px solid currentColor; }
+    .support-hit { margin-top: 10px; padding: 12px 14px; border-radius: 10px; border: 1px solid var(--warn); background: rgba(245, 158, 11, 0.28); color: var(--warn); font-weight: 800; }
+    .support-hit .strike { display: block; font-size: 1.15rem; margin-bottom: 6px; }
+    .support-hit .facts { display: flex; flex-wrap: wrap; gap: 8px; }
+    .support-hit .facts span { padding: 3px 8px; border-radius: 999px; border: 1px solid currentColor; background: rgba(245, 158, 11, 0.16); font-size: 0.82rem; }
+    tr.support td, tr.held td { background: rgba(245, 158, 11, 0.28); box-shadow: inset 4px 0 0 var(--warn); }
+    tr.support td.name, tr.held td.name, tr.support td.price, tr.held td.price { color: var(--warn); }
+    tr.testing td { background: rgba(245, 158, 11, 0.12); box-shadow: inset 4px 0 0 rgba(245, 158, 11, 0.7); }
+    .tag { display: inline-block; margin-left: 6px; padding: 1px 6px; border-radius: 999px; font-size: 0.68rem; font-weight: 800; color: var(--warn); border: 1px solid currentColor; background: rgba(245, 158, 11, 0.16); }
     .foot { color: var(--muted); font-size: 0.8rem; margin-top: 14px; }
   </style>
 </head>
@@ -130,15 +136,20 @@
     let zone = { low: 10, high: 11 };
     function supportTag(support) {
       const band = `${zone.low}–${zone.high}`;
-      if (support === "support") return `<span class="tag">SUPPORT ${band}</span>`;
+      if (support === "support" || support === "held") return `<span class="tag">SUPPORT ${band}</span>`;
       if (support === "testing") return `<span class="tag">TESTING ${band}</span>`;
       return "";
+    }
+    function supportWhen(r) {
+      if (!(r.support === "support" || r.support === "held" || r.support === "testing") || !r.supportAtIst) return "";
+      const mins = Number.isFinite(Number(r.supportMinutes)) ? `${fmtInt(r.supportMinutes)} min` : "—";
+      return `<small class="hold">Took support ${r.supportAtIst} · with support ${mins}</small>`;
     }
     function rows(list) {
       if (!list.length) return `<tr><td colspan="7">No strikes</td></tr>`;
       return list.map((r) => `
-        <tr class="${r.support === "support" ? "support" : r.support === "testing" ? "testing" : ""}">
-          <td class="name">${fmtInt(r.strike)} ${r.type}${supportTag(r.support)}<small>${r.tradingsymbol || "not listed"}</small></td>
+        <tr class="${r.support === "support" || r.support === "held" ? "held" : r.support === "testing" ? "testing" : ""}">
+          <td class="name">${fmtInt(r.strike)} ${r.type}${supportTag(r.support)}<small>${r.tradingsymbol || "not listed"}</small>${supportWhen(r)}</td>
           <td class="price">${fmt(r.price)}</td>
           <td class="${tone(r.changePct)}">${r.changePct === null ? "—" : `${r.changePct > 0 ? "+" : ""}${fmt(r.changePct)}%`}</td>
           <td>${fmt(r.open, 1)} / ${fmt(r.high, 1)} / ${fmt(r.low, 1)}</td>
@@ -171,8 +182,10 @@
     function renderSupport(d) {
       const box = $("support-alert");
       const alerts = d.supportAlerts || [];
-      const watching = [...(d.puts || []), ...(d.calls || [])].filter((r) => r.support === "testing" || r.support === "support");
-      if (!alerts.length && !watching.length) {
+      const watched = [...(d.puts || []), ...(d.calls || [])];
+      const held = watched.filter((r) => r.support === "held" || r.support === "support");
+      const testing = watched.filter((r) => r.support === "testing");
+      if (!alerts.length && !held.length && !testing.length) {
         box.hidden = true;
         box.className = "alert-box";
         return;
@@ -186,11 +199,13 @@
       box.className = "alert-box show expiry";
       const band = `₹${zone.low}–₹${zone.high}`;
       const title = `${d.label || INDEX} strike support ${band}`;
-      const lines = alerts.length
-        ? alerts.map((a) => `<li>${a.label} held support at ₹${fmt(a.price)} · ${a.atIst}</li>`).join("")
-        : watching.map((r) => `<li>${r.label} is ${r.support === "support" ? "holding" : "testing"} ₹${fmt(r.price)}</li>`).join("");
+      const lines = held.length
+        ? held.map((r) => `<div class="support-hit"><span class="strike">${r.label} took support</span><div class="facts"><span>Took support at ${r.supportAtIst || "—"}</span><span>With support ${Number.isFinite(Number(r.supportMinutes)) ? `${fmtInt(r.supportMinutes)} min` : "—"}</span><span>Day low ₹${fmt(r.low)}</span><span>Now ₹${fmt(r.price)}</span></div></div>`).join("")
+        : alerts.length
+          ? `<ul>${alerts.map((a) => `<li>${a.label} held support at ₹${fmt(a.price)} · ${a.atIst}</li>`).join("")}</ul>`
+          : `<ul>${testing.map((r) => `<li>${r.label} is testing ₹${fmt(r.price)}</li>`).join("")}</ul>`;
       const when = d.index === "SENSEX" ? "Wednesday and Thursday" : "NIFTY expiry days";
-      box.innerHTML = `<strong>${title}</strong><span>Alerts run on ${when}. A strike alerts after it trades above ₹${zone.high}, then holds ${band} for 30 seconds without breaking ₹${zone.low}.</span><ul>${lines}</ul>`;
+      box.innerHTML = `<strong>${title}</strong><span>Alerts run on ${when}. A strike alerts after it trades above ₹${zone.high}, then holds ${band} for 30 seconds without breaking ₹${zone.low}.</span>${lines}`;
       for (const alert of alerts) {
         const id = `${alert.label}-${alert.atIst}`;
         if (seenAlerts.has(id)) continue;
