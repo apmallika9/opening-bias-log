@@ -45,6 +45,7 @@ import { getSignalPerformance, normalizeIndexFilter, signalCsvLines } from "./si
 import { deleteJournal, getDb, getDbStats, listJournal, upsertJournal } from "./db.js";
 import { simulateDay } from "./simulate-day.js";
 import { addLadderSseClient, getLadderSnapshot, normalizeIndex, startOptionLadders } from "./option-ladder.js";
+import { addNiftyStrikeSseClient, getNiftyStrikeSnapshot, normalizeSupportIndex, startNiftyStrikes } from "./nifty-strikes.js";
 import { predictNextDay } from "./predict-next-day.js";
 import { getOptionsPredictorBacktest, getOptionsPredictorData, normalizeOptionIndex } from "./options-predictor.js";
 import {
@@ -77,6 +78,10 @@ const PAGES = {
   "/predictor.html": "predictor.html",
   "/options-predictor": "options-predictor.html",
   "/options-predictor.html": "options-predictor.html",
+  "/support-strikes": "support-strikes.html",
+  "/support-strikes.html": "support-strikes.html",
+  "/nifty-strikes": "support-strikes.html",
+  "/nifty-strikes.html": "support-strikes.html",
 };
 const PORT = Number(process.env.PORT) || 3000;
 const MAX_BODY_BYTES = 10 * 1024;
@@ -430,6 +435,30 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  if (req.method === "GET" && url.pathname === "/nifty-strikes/data") {
+    const index = normalizeSupportIndex(url.searchParams.get("index"));
+    if (!index) {
+      send(res, 400, { ok: false, error: "index must be NIFTY or SENSEX" });
+      return;
+    }
+    try {
+      send(res, 200, await getNiftyStrikeSnapshot(index));
+    } catch (err) {
+      send(res, 503, { ok: false, error: err.message });
+    }
+    return;
+  }
+
+  if (req.method === "GET" && url.pathname === "/nifty-strikes/stream") {
+    const index = normalizeSupportIndex(url.searchParams.get("index"));
+    if (!index) {
+      send(res, 400, { ok: false, error: "index must be NIFTY or SENSEX" });
+      return;
+    }
+    addNiftyStrikeSseClient(req, res, index);
+    return;
+  }
+
   if (req.method === "GET" && (url.pathname === "/ticker/snapshot" || url.pathname === "/sensex/snapshot")) {
     const index = url.pathname === "/sensex/snapshot" ? "SENSEX" : normalizeIndex(url.searchParams.get("index"));
     if (!index) {
@@ -484,4 +513,5 @@ server.listen(PORT, () => {
   startConditionalWatcher();
   startPaperTracker();
   startOptionLadders();
+  startNiftyStrikes();
 });

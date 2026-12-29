@@ -503,7 +503,10 @@ const paperTokens = new Set();
 // Option ladder tokens (option-ladder.js): spots + 3 PE / 3 CE per index, streamed in full mode for OHLC,
 // depth and buy/sell quantity. A token in more than one set stays in full mode.
 const ladderTokens = new Set();
+// Support Strikes page tokens (nifty-strikes.js): NIFTY spot plus the watched PE/CE strikes, also full mode.
+const strikeTokens = new Set();
 const BASE_TOKENS = new Set([NIFTY_TOKEN, SENSEX_TOKEN, BANKNIFTY_TOKEN]);
+const wantsFullMode = (t) => ladderTokens.has(t) || strikeTokens.has(t);
 const tickListeners = new Set();
 
 export const LADDER_INDICES = {
@@ -516,14 +519,14 @@ export const LADDER_INDICES = {
 export function setExtraTokens(tokens) {
   const next = new Set((tokens || []).map(Number).filter((t) => t > 0 && !BASE_TOKENS.has(t)));
   const added = [...next].filter((t) => !extraTokens.has(t));
-  const removed = [...extraTokens].filter((t) => !next.has(t) && !ladderTokens.has(t) && !conditionalTokens.has(t) && !paperTokens.has(t));
+  const removed = [...extraTokens].filter((t) => !next.has(t) && !wantsFullMode(t) && !conditionalTokens.has(t) && !paperTokens.has(t));
   extraTokens.clear();
   for (const t of next) extraTokens.add(t);
   if (!ticker || !state.connected) return;
   try {
     if (added.length) {
       ticker.subscribe(added);
-      const ltpOnly = added.filter((t) => !ladderTokens.has(t));
+      const ltpOnly = added.filter((t) => !wantsFullMode(t));
       if (ltpOnly.length) ticker.setMode(ticker.modeLTP, ltpOnly);
     }
     if (removed.length) ticker.unsubscribe(removed);
@@ -536,14 +539,14 @@ export function setExtraTokens(tokens) {
 export function setConditionalTokens(tokens) {
   const next = new Set((tokens || []).map(Number).filter((t) => t > 0 && !BASE_TOKENS.has(t)));
   const added = [...next].filter((t) => !conditionalTokens.has(t));
-  const removed = [...conditionalTokens].filter((t) => !next.has(t) && !ladderTokens.has(t) && !extraTokens.has(t) && !paperTokens.has(t));
+  const removed = [...conditionalTokens].filter((t) => !next.has(t) && !wantsFullMode(t) && !extraTokens.has(t) && !paperTokens.has(t));
   conditionalTokens.clear();
   for (const t of next) conditionalTokens.add(t);
   if (!ticker || !state.connected) return;
   try {
     if (added.length) {
       ticker.subscribe(added);
-      const ltpOnly = added.filter((t) => !ladderTokens.has(t));
+      const ltpOnly = added.filter((t) => !wantsFullMode(t));
       if (ltpOnly.length) ticker.setMode(ticker.modeLTP, ltpOnly);
     }
     if (removed.length) ticker.unsubscribe(removed);
@@ -556,14 +559,14 @@ export function setConditionalTokens(tokens) {
 export function setPaperTokens(tokens) {
   const next = new Set((tokens || []).map(Number).filter((t) => t > 0 && !BASE_TOKENS.has(t)));
   const added = [...next].filter((t) => !paperTokens.has(t));
-  const removed = [...paperTokens].filter((t) => !next.has(t) && !ladderTokens.has(t) && !extraTokens.has(t) && !conditionalTokens.has(t));
+  const removed = [...paperTokens].filter((t) => !next.has(t) && !wantsFullMode(t) && !extraTokens.has(t) && !conditionalTokens.has(t));
   paperTokens.clear();
   for (const t of next) paperTokens.add(t);
   if (!ticker || !state.connected) return;
   try {
     if (added.length) {
       ticker.subscribe(added);
-      const ltpOnly = added.filter((t) => !ladderTokens.has(t));
+      const ltpOnly = added.filter((t) => !wantsFullMode(t));
       if (ltpOnly.length) ticker.setMode(ticker.modeLTP, ltpOnly);
     }
     if (removed.length) ticker.unsubscribe(removed);
@@ -584,13 +587,37 @@ export function setLadderTokens(tokens) {
       ticker.subscribe(added);
       ticker.setMode(ticker.modeFull, added);
     }
-    const stillNeeded = (t) => extraTokens.has(t) || conditionalTokens.has(t) || paperTokens.has(t) || BASE_TOKENS.has(t);
-    const drop = removed.filter((t) => !stillNeeded(t));
+    const stillFull = (t) => strikeTokens.has(t);
+    const stillLtp = (t) => extraTokens.has(t) || conditionalTokens.has(t) || paperTokens.has(t) || BASE_TOKENS.has(t);
+    const drop = removed.filter((t) => !stillFull(t) && !stillLtp(t));
     if (drop.length) ticker.unsubscribe(drop);
-    const backToLtp = removed.filter(stillNeeded);
+    const backToLtp = removed.filter((t) => !stillFull(t) && stillLtp(t));
     if (backToLtp.length) ticker.setMode(ticker.modeLTP, backToLtp);
   } catch (err) {
     state.lastError = `Option ladder subscribe failed: ${err.message}`;
+  }
+}
+
+export function setNiftyStrikeTokens(tokens) {
+  const next = new Set((tokens || []).map(Number).filter((t) => t > 0));
+  const added = [...next].filter((t) => !strikeTokens.has(t));
+  const removed = [...strikeTokens].filter((t) => !next.has(t));
+  strikeTokens.clear();
+  for (const t of next) strikeTokens.add(t);
+  if (!ticker || !state.connected) return;
+  try {
+    if (added.length) {
+      ticker.subscribe(added);
+      ticker.setMode(ticker.modeFull, added);
+    }
+    const stillFull = (t) => ladderTokens.has(t);
+    const stillLtp = (t) => extraTokens.has(t) || conditionalTokens.has(t) || paperTokens.has(t) || BASE_TOKENS.has(t);
+    const drop = removed.filter((t) => !stillFull(t) && !stillLtp(t));
+    if (drop.length) ticker.unsubscribe(drop);
+    const backToLtp = removed.filter((t) => !stillFull(t) && stillLtp(t));
+    if (backToLtp.length) ticker.setMode(ticker.modeLTP, backToLtp);
+  } catch (err) {
+    state.lastError = `NIFTY strike subscribe failed: ${err.message}`;
   }
 }
 
@@ -661,8 +688,8 @@ async function startTicker() {
       disconnectedSinceMs = 0;
       state.status = "live";
       state.lastError = null;
-      const ltp = [...new Set([...tokens, ...extraTokens, ...conditionalTokens, ...paperTokens])].filter((t) => !ladderTokens.has(t));
-      const full = [...ladderTokens];
+      const full = [...new Set([...ladderTokens, ...strikeTokens])];
+      const ltp = [...new Set([...tokens, ...extraTokens, ...conditionalTokens, ...paperTokens])].filter((t) => !wantsFullMode(t));
       ticker.subscribe([...ltp, ...full]);
       ticker.setMode(ticker.modeLTP, ltp);
       if (full.length) ticker.setMode(ticker.modeFull, full);

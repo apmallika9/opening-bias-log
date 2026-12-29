@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Support Strikes</title>
+  <style>
+    :root {
+      --bg: #070d16; --card: #0e1726; --card-2: #132033; --text: #f5f7fa; --muted: #a6b3c7;
+      --accent: #ff6a00; --ok: #22c55e; --warn: #f59e0b; --bad: #f87171;
+      --border: rgba(255, 255, 255, 0.11); color-scheme: dark;
+    }
+    body.light {
+      --bg: #f4f6fa; --card: #ffffff; --card-2: #eef2f8; --text: #0f172a; --muted: #52607a;
+      --accent: #e25d00; --ok: #15803d; --warn: #b45309; --bad: #dc2626;
+      --border: rgba(15, 23, 42, 0.12); color-scheme: light;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); line-height: 1.55; padding: 24px 16px 64px; }
+    .wrap { max-width: 1360px; margin: 0 auto; }
+    .topnav { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 16px; }
+    .topnav a { padding: 6px 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--card-2); color: var(--text); font-size: 0.85rem; font-weight: 600; text-decoration: none; }
+    .topnav a:hover { border-color: var(--accent); }
+    .topnav a.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+    header { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; margin-bottom: 16px; padding-bottom: 14px; border-bottom: 1px solid var(--border); }
+    h1 { font-size: 1.4rem; }
+    .sub { color: var(--muted); font-size: 0.9rem; }
+    button { background: var(--card-2); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 7px 12px; font-weight: 600; cursor: pointer; }
+    .switcher { display: flex; gap: 6px; margin-bottom: 16px; }
+    .switcher button.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+    .banner { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 16px 18px; margin-bottom: 16px; }
+    .label { color: var(--muted); font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.06em; }
+    .spot { font-size: 2rem; font-weight: 800; font-variant-numeric: tabular-nums; }
+    .val { font-size: 1.15rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+    .up { color: var(--ok); } .down { color: var(--bad); } .flat { color: var(--muted); }
+    .status { font-weight: 800; }
+    .status.live { color: var(--ok); }
+    .status.closed { color: var(--muted); }
+    .status.down { color: var(--bad); }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+    @media (max-width: 1400px) { .grid { grid-template-columns: 1fr; } }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; overflow-x: auto; }
+    .card h2 { font-size: 1.05rem; margin-bottom: 10px; }
+    .card.puts h2 { color: var(--bad); }
+    .card.calls h2 { color: var(--ok); }
+    table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; font-size: 0.92rem; }
+    th, td { padding: 8px 6px; text-align: right; border-bottom: 1px solid var(--border); white-space: nowrap; }
+    th { color: var(--muted); font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.05em; }
+    th:first-child, td:first-child { text-align: left; }
+    td.name { font-weight: 800; }
+    td.name small { display: block; color: var(--muted); font-weight: 400; font-size: 0.72rem; }
+    td.price { font-weight: 800; }
+    .err { color: var(--bad); margin-top: 10px; }
+    .alert-box { display: none; margin-bottom: 16px; padding: 12px 16px; border-radius: 12px; border: 1px solid rgba(245, 158, 11, 0.55); background: rgba(245, 158, 11, 0.12); }
+    .alert-box.show { display: block; }
+    .alert-box.expiry { border-color: rgba(248, 113, 113, 0.7); background: rgba(248, 113, 113, 0.14); }
+    .alert-box strong { display: block; margin-bottom: 4px; }
+    .alert-box ul { margin: 6px 0 0 18px; }
+    tr.support td { background: rgba(245, 158, 11, 0.16); }
+    tr.testing td { background: rgba(245, 158, 11, 0.08); }
+    .tag { display: inline-block; margin-left: 6px; padding: 1px 6px; border-radius: 999px; font-size: 0.68rem; font-weight: 800; color: var(--warn); border: 1px solid currentColor; }
+    .foot { color: var(--muted); font-size: 0.8rem; margin-top: 14px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <nav class="topnav">
+      <a href="./">📓 Bias Log</a>
+      <a href="./watch.html">📡 Live Watch</a>
+      <a href="./nifty.html">📈 Nifty Ticker</a>
+      <a href="./support-strikes.html" class="active">📊 Support Strikes</a>
+      <a href="./banknifty.html">📈 Bank Nifty Ticker</a>
+      <a href="./sensex.html">📈 Sensex Ticker</a>
+      <a href="./performance.html">📊 Signal Performance</a>
+      <a href="./simulator.html">⏪ Replay Simulator</a>
+      <a href="./predictor.html">🔮 Next-Day Predictor</a>
+      <a href="./options-predictor.html">🎯 Options Predictor</a>
+    </nav>
+    <header>
+      <div>
+        <h1>Support Strikes</h1>
+        <p class="sub" id="subtitle">Nearest expiry. NIFTY ATM is spot rounded to the nearest 50. SENSEX strikes show on Wednesday and Thursday, with ATM rounded to the nearest 100. During 09:15–15:30 IST, prices stream from the shared Kite websocket.</p>
+      </div>
+      <div>
+        <button id="alerts" type="button">🔔 Enable Alerts</button>
+        <button id="theme" type="button">🌓 Light</button>
+      </div>
+    </header>
+    <div class="switcher" id="switcher">
+      <button type="button" data-index="NIFTY" class="active">NIFTY</button>
+      <button type="button" data-index="SENSEX" id="sensex-tab" hidden>SENSEX</button>
+    </div>
+    <section class="banner">
+      <div><div class="label" id="spot-label">NIFTY Spot</div><div class="spot" id="spot">—</div></div>
+      <div><div class="label">Day Change</div><div class="val" id="change">—</div></div>
+      <div><div class="label" id="atm-label">ATM (nearest 50)</div><div class="val" id="atm">—</div></div>
+      <div><div class="label">Expiry</div><div class="val" id="expiry">—</div></div>
+      <div><div class="label">Connection</div><div class="val status" id="status">Connecting…</div><div class="sub" id="updated">—</div></div>
+    </section>
+    <section class="alert-box" id="support-alert" hidden></section>
+    <div class="grid">
+      <section class="card puts">
+        <h2>Puts</h2>
+        <table>
+          <thead><tr><th>Strike</th><th>LTP</th><th>Chg</th><th>O / H / L</th><th>Bid / Ask</th><th>OI</th><th>Vol</th></tr></thead>
+          <tbody id="puts"><tr><td colspan="7">Loading…</td></tr></tbody>
+        </table>
+      </section>
+      <section class="card calls">
+        <h2>Calls</h2>
+        <table>
+          <thead><tr><th>Strike</th><th>LTP</th><th>Chg</th><th>O / H / L</th><th>Bid / Ask</th><th>OI</th><th>Vol</th></tr></thead>
+          <tbody id="calls"><tr><td colspan="7">Loading…</td></tr></tbody>
+        </table>
+      </section>
+    </div>
+    <p class="err" id="error" hidden></p>
+    <p class="foot" id="foot">NIFTY support alerts fire only on expiry days, when a watched strike holds premium ₹10–11. SENSEX strikes and ₹100–110 support alerts run on Wednesday and Thursday.</p>
+  </div>
+  <script>
+    const THEME_KEY = "obl-nifty-strikes-theme";
+    const $ = (id) => document.getElementById(id);
+    const fmt = (n, d = 2) => (n === null || n === undefined || !Number.isFinite(Number(n)) ? "—" : Number(n).toLocaleString("en-IN", { maximumFractionDigits: d, minimumFractionDigits: d }));
+    const fmtInt = (n) => (n === null || n === undefined ? "—" : Number(n).toLocaleString("en-IN"));
+    const tone = (n) => (n > 0 ? "up" : n < 0 ? "down" : "flat");
+    const ALERT_KEY = "obl-nifty-strikes-alerts";
+    let alertsEnabled = localStorage.getItem(ALERT_KEY) === "1";
+    const seenAlerts = new Set();
+    let INDEX = "NIFTY";
+    let zone = { low: 10, high: 11 };
+    function supportTag(support) {
+      const band = `${zone.low}–${zone.high}`;
+      if (support === "support") return `<span class="tag">SUPPORT ${band}</span>`;
+      if (support === "testing") return `<span class="tag">TESTING ${band}</span>`;
+      return "";
+    }
+    function rows(list) {
+      if (!list.length) return `<tr><td colspan="7">No strikes</td></tr>`;
+      return list.map((r) => `
+        <tr class="${r.support === "support" ? "support" : r.support === "testing" ? "testing" : ""}">
+          <td class="name">${fmtInt(r.strike)} ${r.type}${supportTag(r.support)}<small>${r.tradingsymbol || "not listed"}</small></td>
+          <td class="price">${fmt(r.price)}</td>
+          <td class="${tone(r.changePct)}">${r.changePct === null ? "—" : `${r.changePct > 0 ? "+" : ""}${fmt(r.changePct)}%`}</td>
+          <td>${fmt(r.open, 1)} / ${fmt(r.high, 1)} / ${fmt(r.low, 1)}</td>
+          <td>${fmt(r.bid)} / ${fmt(r.ask)}</td>
+          <td>${fmtInt(r.oi)}</td>
+          <td>${fmtInt(r.volume)}</td>
+        </tr>`).join("");
+    }
+    let source = null;
+    function render(d) {
+      if (!d || d.spot == null) return;
+      if (d.supportZone) zone = d.supportZone;
+      $("sensex-tab").hidden = !d.sensexWatchDay;
+      $("spot-label").textContent = `${d.label || INDEX} Spot`;
+      $("atm-label").textContent = `ATM (nearest ${d.step || 50})`;
+      $("spot").textContent = fmt(d.spot);
+      $("change").className = `val ${tone(d.change)}`;
+      $("change").textContent = d.change === null ? "—" : `${d.change > 0 ? "+" : ""}${fmt(d.change)} (${d.changePct > 0 ? "+" : ""}${fmt(d.changePct)}%)`;
+      $("atm").textContent = fmtInt(d.atm);
+      $("expiry").textContent = d.expiry || "—";
+      $("status").className = `val status ${d.status === "LIVE" ? "live" : "closed"}`;
+      $("status").textContent = d.statusLabel || d.status || "—";
+      $("updated").textContent = d.updatedAtIst ? `Updated ${d.updatedAtIst} · ${d.source === "ticks" ? "ticker" : "REST quote"}` : "—";
+      $("puts").innerHTML = rows(d.puts || []);
+      $("calls").innerHTML = rows(d.calls || []);
+      renderSupport(d);
+      $("error").hidden = !d.error;
+      $("error").textContent = d.error || "";
+    }
+    function renderSupport(d) {
+      const box = $("support-alert");
+      const alerts = d.supportAlerts || [];
+      const watching = [...(d.puts || []), ...(d.calls || [])].filter((r) => r.support === "testing" || r.support === "support");
+      if (!alerts.length && !watching.length) {
+        box.hidden = true;
+        box.className = "alert-box";
+        return;
+      }
+      if (!d.supportActive) {
+        box.hidden = true;
+        box.className = "alert-box";
+        return;
+      }
+      box.hidden = false;
+      box.className = "alert-box show expiry";
+      const band = `₹${zone.low}–₹${zone.high}`;
+      const title = `${d.label || INDEX} strike support ${band}`;
+      const lines = alerts.length
+        ? alerts.map((a) => `<li>${a.label} held support at ₹${fmt(a.price)} · ${a.atIst}</li>`).join("")
+        : watching.map((r) => `<li>${r.label} is ${r.support === "support" ? "holding" : "testing"} ₹${fmt(r.price)}</li>`).join("");
+      const when = d.index === "SENSEX" ? "Wednesday and Thursday" : "NIFTY expiry days";
+      box.innerHTML = `<strong>${title}</strong><span>Alerts run on ${when}. A strike alerts after it trades above ₹${zone.high}, then holds ${band} for 30 seconds without breaking ₹${zone.low}.</span><ul>${lines}</ul>`;
+      for (const alert of alerts) {
+        const id = `${alert.label}-${alert.atIst}`;
+        if (seenAlerts.has(id)) continue;
+        seenAlerts.add(id);
+        notifySupport(alert);
+      }
+    }
+    function notifySupport(alert) {
+      if (!alertsEnabled) return;
+      try {
+        const ctx = new (window.AudioContext || window.webkitAudioContext)();
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.frequency.value = 740;
+        gain.gain.value = 0.05;
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start();
+        gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.4);
+        osc.stop(ctx.currentTime + 0.42);
+      } catch { /* autoplay may be blocked until Enable Alerts */ }
+      if (window.Notification && Notification.permission === "granted") {
+        new Notification(`${INDEX} support`, {
+          body: `${alert.label} held ₹${zone.low}–₹${zone.high} at ₹${fmt(alert.price)}`,
+        });
+      }
+    }
+    async function load() {
+      try {
+        const res = await fetch(`./nifty-strikes/data?index=${INDEX}`, { cache: "no-store" });
+        const json = await res.json();
+        if (!res.ok || !json.ok) throw new Error(json.error || "Quote fetch failed");
+        render(json);
+      } catch (err) {
+        $("error").hidden = false;
+        $("error").textContent = err.message;
+      }
+    }
+    function connectStream() {
+      if (source) source.close();
+      source = new EventSource(`./nifty-strikes/stream?index=${INDEX}`);
+      source.onmessage = (ev) => {
+        try { render(JSON.parse(ev.data)); } catch { /* ignore malformed frame */ }
+      };
+      source.onerror = () => {
+        $("status").className = "val status down";
+        $("status").textContent = "STREAM RECONNECTING…";
+      };
+    }
+    function applyTheme(light) {
+      document.body.classList.toggle("light", light);
+      $("theme").textContent = light ? "🌙 Dark" : "🌓 Light";
+    }
+    function syncAlertButton() {
+      $("alerts").textContent = alertsEnabled ? "🔔 Alerts On" : "🔔 Enable Alerts";
+    }
+    $("alerts").addEventListener("click", async () => {
+      alertsEnabled = !alertsEnabled;
+      localStorage.setItem(ALERT_KEY, alertsEnabled ? "1" : "0");
+      syncAlertButton();
+      if (alertsEnabled && window.Notification && Notification.permission === "default") {
+        try { await Notification.requestPermission(); } catch { /* ignore */ }
+      }
+    });
+    $("theme").addEventListener("click", () => {
+      const light = !document.body.classList.contains("light");
+      applyTheme(light);
+      localStorage.setItem(THEME_KEY, light ? "light" : "dark");
+    });
+    document.querySelectorAll("#switcher button").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        INDEX = btn.dataset.index;
+        document.querySelectorAll("#switcher button").forEach((b) => b.classList.toggle("active", b === btn));
+        $("spot").textContent = "—";
+        $("puts").innerHTML = `<tr><td colspan="7">Loading…</td></tr>`;
+        $("calls").innerHTML = `<tr><td colspan="7">Loading…</td></tr>`;
+        load().then(connectStream);
+      });
+    });
+    applyTheme(localStorage.getItem(THEME_KEY) === "light");
+    syncAlertButton();
+    load().then(connectStream);
+    setInterval(() => { if ($("status").classList.contains("closed")) load(); }, 5 * 60 * 1000);
+  </script>
+</body>
+</html>
