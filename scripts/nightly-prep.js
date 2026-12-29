@@ -7,7 +7,8 @@ import { fetchRssHeadlines } from "./rss.js";
 import { commitFeedToGithub, readFeed, writeFeed } from "./feed-store.js";
 import { PAGE_URL, esc, fmtNum, istTimeLabel, round2, sendTelegramMessages, signedPct, signedPts } from "./format.js";
 import { buildPriceStructure, priceStructureLines } from "./price-structure.js";
-import { lastSnapshotPayloadForDate, upsertEodFactors } from "./db.js";
+import { countAplusTargetDates, lastSnapshotPayloadForDate, upsertEodFactors } from "./db.js";
+import { backfillAplusHistory, buildAplusStocks } from "./aplus-stocks.js";
 
 dotenv.config();
 
@@ -303,6 +304,14 @@ export async function runNightlyPrep(options = {}) {
 
   const eodFactors = persistEodFactors(today, participantOi, existing);
 
+  let aplusStocks = existing.aplusStocks || null;
+  try {
+    if (countAplusTargetDates() < 3) await backfillAplusHistory(10);
+    aplusStocks = await buildAplusStocks({ today, participantOi });
+  } catch (err) {
+    console.warn(`A+ stocks scan skipped: ${err.message}`);
+  }
+
   let priceStructure = existing.priceStructure || null;
   try {
     priceStructure = await buildPriceStructure(session);
@@ -310,12 +319,13 @@ export async function runNightlyPrep(options = {}) {
     console.warn(`Price structure skipped: ${err.message}`);
   }
 
-  const feedJson = writeFeed({ ...existing, nightlyPrep, ...(priceStructure ? { priceStructure } : {}) });
+  const feedJson = writeFeed({ ...existing, nightlyPrep, ...(aplusStocks ? { aplusStocks } : {}), ...(priceStructure ? { priceStructure } : {}) });
   const result = {
     dryRun,
     gainers: gainers.length,
     losers: losers.length,
     participantOi: Boolean(participantOi),
+    aplusStocks: aplusStocks ? { bullish: aplusStocks.bullishTop10?.length || 0, bearish: aplusStocks.bearishTop10?.length || 0 } : null,
     eodFactors,
     news: stocksInNews.length,
     priceStructure: priceStructure

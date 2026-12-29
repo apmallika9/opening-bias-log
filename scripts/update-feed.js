@@ -18,6 +18,7 @@ import { INDEX_CONFIG } from "./index-config.js";
 import { buildPriceStructure, isPriceStructureFresh, priceStructureLines } from "./price-structure.js";
 import { evaluateIntradaySignals, getOpenSignals } from "./signal-tracker.js";
 import { insertSnapshot, readSnapshots } from "./db.js";
+import { gradeAplusLivePicks } from "./aplus-stocks.js";
 import {
   PAGE_URL,
   compactOi,
@@ -1344,6 +1345,13 @@ async function runUpdateFeedOnce(options = {}) {
     ? existing.fnoAlert.preOpenMovers
     : null;
   const runPhase = resolvePhase();
+  if (runPhase === "INTRADAY_5M" || runPhase === "POST_MARKET") {
+    try {
+      await gradeAplusLivePicks({ today, forceFinal: runPhase === "POST_MARKET" });
+    } catch (err) {
+      console.warn(`A+ stock grading skipped: ${err.message}`);
+    }
+  }
   if (keepPreOpen && !inTrade && (runPhase === "INTRADAY_5M" || runPhase === "POST_MARKET")) {
     try {
       keepPreOpen = await trackPreOpenMovers(keepPreOpen, { grade: runPhase === "POST_MARKET" });

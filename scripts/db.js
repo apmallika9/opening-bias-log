@@ -204,6 +204,44 @@ CREATE TABLE IF NOT EXISTS predictor_paper_trades (
 );
 CREATE INDEX IF NOT EXISTS idx_predictor_paper_date ON predictor_paper_trades (date_ist, index_name);
 CREATE INDEX IF NOT EXISTS idx_predictor_paper_status ON predictor_paper_trades (status);
+
+CREATE TABLE IF NOT EXISTS aplus_stocks (
+  date_ist TEXT PRIMARY KEY,
+  target_session_ist TEXT,
+  fii_net_futures REAL,
+  fii_net_change REAL,
+  fii_regime_label TEXT,
+  payload_json TEXT,
+  updated_at_ist TEXT
+);
+
+CREATE TABLE IF NOT EXISTS aplus_stock_picks (
+  id TEXT PRIMARY KEY,
+  source_date_ist TEXT NOT NULL,
+  target_session_date TEXT NOT NULL,
+  direction TEXT NOT NULL,
+  rank_num INTEGER NOT NULL,
+  symbol TEXT NOT NULL,
+  prior_close REAL NOT NULL,
+  prior_pct_change REAL,
+  fut_oi_change_pct REAL,
+  clv_pct REAL,
+  aplus_score INTEGER,
+  fii_opt_badge TEXT,
+  entry_trigger REAL NOT NULL,
+  stop_loss REAL NOT NULL,
+  session_open REAL,
+  session_high REAL,
+  session_low REAL,
+  session_close REAL,
+  trigger_activated INTEGER DEFAULT 0,
+  peak_move_from_trigger_pct REAL,
+  close_move_from_trigger_pct REAL,
+  close_move_from_prior_pct REAL,
+  verdict TEXT DEFAULT 'PENDING',
+  updated_at_ist TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_aplus_target_date ON aplus_stock_picks(target_session_date);
 `;
 
 let db = null;
@@ -1020,6 +1058,158 @@ export function loadPredictorPaperTrades({ date = null, index = null, status = n
   return out;
 }
 
+/* ---------- aplus_stocks ---------- */
+
+export function upsertAplusStocks(payload) {
+  if (!getDb() || !payload?.dateIst) return false;
+  db.prepare(`INSERT INTO aplus_stocks
+      (date_ist, target_session_ist, fii_net_futures, fii_net_change, fii_regime_label, payload_json, updated_at_ist)
+    VALUES (@date_ist, @target_session_ist, @fii_net_futures, @fii_net_change, @fii_regime_label, @payload_json, @updated_at_ist)
+    ON CONFLICT(date_ist) DO UPDATE SET
+      target_session_ist = excluded.target_session_ist,
+      fii_net_futures = excluded.fii_net_futures,
+      fii_net_change = excluded.fii_net_change,
+      fii_regime_label = excluded.fii_regime_label,
+      payload_json = excluded.payload_json,
+      updated_at_ist = excluded.updated_at_ist`).run({
+    date_ist: String(payload.dateIst),
+    target_session_ist: payload.targetSessionIst || null,
+    fii_net_futures: num(payload.fiiNetFutures),
+    fii_net_change: num(payload.fiiNetChange),
+    fii_regime_label: payload.fiiRegimeLabel || null,
+    payload_json: JSON.stringify(payload),
+    updated_at_ist: istStamp(),
+  });
+  return true;
+}
+
+export function readAplusStocks(dateIst = null) {
+  if (!getDb()) return null;
+  const row = dateIst
+    ? db.prepare("SELECT payload_json FROM aplus_stocks WHERE date_ist = ?").get(String(dateIst))
+    : db.prepare("SELECT payload_json FROM aplus_stocks ORDER BY date_ist DESC LIMIT 1").get();
+  if (!row?.payload_json) return null;
+  try { return JSON.parse(row.payload_json); } catch { return null; }
+}
+
+export function upsertAplusStockPick(row) {
+  if (!getDb() || !row?.id) return false;
+  db.prepare(`INSERT INTO aplus_stock_picks (
+      id, source_date_ist, target_session_date, direction, rank_num, symbol, prior_close, prior_pct_change,
+      fut_oi_change_pct, clv_pct, aplus_score, fii_opt_badge, entry_trigger, stop_loss, session_open, session_high,
+      session_low, session_close, trigger_activated, peak_move_from_trigger_pct, close_move_from_trigger_pct,
+      close_move_from_prior_pct, verdict, updated_at_ist
+    ) VALUES (
+      @id, @source_date_ist, @target_session_date, @direction, @rank_num, @symbol, @prior_close, @prior_pct_change,
+      @fut_oi_change_pct, @clv_pct, @aplus_score, @fii_opt_badge, @entry_trigger, @stop_loss, @session_open, @session_high,
+      @session_low, @session_close, @trigger_activated, @peak_move_from_trigger_pct, @close_move_from_trigger_pct,
+      @close_move_from_prior_pct, @verdict, @updated_at_ist
+    )
+    ON CONFLICT(id) DO UPDATE SET
+      source_date_ist = excluded.source_date_ist,
+      target_session_date = excluded.target_session_date,
+      direction = excluded.direction,
+      rank_num = excluded.rank_num,
+      symbol = excluded.symbol,
+      prior_close = excluded.prior_close,
+      prior_pct_change = excluded.prior_pct_change,
+      fut_oi_change_pct = excluded.fut_oi_change_pct,
+      clv_pct = excluded.clv_pct,
+      aplus_score = excluded.aplus_score,
+      fii_opt_badge = excluded.fii_opt_badge,
+      entry_trigger = excluded.entry_trigger,
+      stop_loss = excluded.stop_loss,
+      session_open = COALESCE(excluded.session_open, session_open),
+      session_high = COALESCE(excluded.session_high, session_high),
+      session_low = COALESCE(excluded.session_low, session_low),
+      session_close = COALESCE(excluded.session_close, session_close),
+      trigger_activated = CASE WHEN excluded.session_close IS NULL THEN trigger_activated ELSE excluded.trigger_activated END,
+      peak_move_from_trigger_pct = COALESCE(excluded.peak_move_from_trigger_pct, peak_move_from_trigger_pct),
+      close_move_from_trigger_pct = COALESCE(excluded.close_move_from_trigger_pct, close_move_from_trigger_pct),
+      close_move_from_prior_pct = COALESCE(excluded.close_move_from_prior_pct, close_move_from_prior_pct),
+      verdict = CASE WHEN excluded.verdict IS NULL OR excluded.verdict = 'PENDING' THEN verdict ELSE excluded.verdict END,
+      updated_at_ist = excluded.updated_at_ist`).run({
+    id: String(row.id),
+    source_date_ist: String(row.source_date_ist),
+    target_session_date: String(row.target_session_date),
+    direction: String(row.direction),
+    rank_num: Number(row.rank_num),
+    symbol: String(row.symbol),
+    prior_close: Number(row.prior_close),
+    prior_pct_change: num(row.prior_pct_change),
+    fut_oi_change_pct: num(row.fut_oi_change_pct),
+    clv_pct: num(row.clv_pct),
+    aplus_score: Number.isFinite(Number(row.aplus_score)) ? Math.round(Number(row.aplus_score)) : null,
+    fii_opt_badge: row.fii_opt_badge || null,
+    entry_trigger: Number(row.entry_trigger),
+    stop_loss: Number(row.stop_loss),
+    session_open: num(row.session_open),
+    session_high: num(row.session_high),
+    session_low: num(row.session_low),
+    session_close: num(row.session_close),
+    trigger_activated: row.trigger_activated ? 1 : 0,
+    peak_move_from_trigger_pct: num(row.peak_move_from_trigger_pct),
+    close_move_from_trigger_pct: num(row.close_move_from_trigger_pct),
+    close_move_from_prior_pct: num(row.close_move_from_prior_pct),
+    verdict: row.verdict || "PENDING",
+    updated_at_ist: istStamp(),
+  });
+  return true;
+}
+
+export function updateAplusStockPickGrade(row) {
+  if (!getDb() || !row?.id) return false;
+  db.prepare(`UPDATE aplus_stock_picks SET
+      session_open = @session_open,
+      session_high = @session_high,
+      session_low = @session_low,
+      session_close = @session_close,
+      trigger_activated = @trigger_activated,
+      peak_move_from_trigger_pct = @peak_move_from_trigger_pct,
+      close_move_from_trigger_pct = @close_move_from_trigger_pct,
+      close_move_from_prior_pct = @close_move_from_prior_pct,
+      verdict = @verdict,
+      updated_at_ist = @updated_at_ist
+    WHERE id = @id`).run({
+    id: String(row.id),
+    session_open: num(row.session_open),
+    session_high: num(row.session_high),
+    session_low: num(row.session_low),
+    session_close: num(row.session_close),
+    trigger_activated: row.trigger_activated ? 1 : 0,
+    peak_move_from_trigger_pct: num(row.peak_move_from_trigger_pct),
+    close_move_from_trigger_pct: num(row.close_move_from_trigger_pct),
+    close_move_from_prior_pct: num(row.close_move_from_prior_pct),
+    verdict: row.verdict || "PENDING",
+    updated_at_ist: istStamp(),
+  });
+  return true;
+}
+
+export function deleteAplusStockPicks(targetSessionDate) {
+  if (!getDb() || !targetSessionDate) return false;
+  db.prepare("DELETE FROM aplus_stock_picks WHERE target_session_date = ?").run(String(targetSessionDate));
+  return true;
+}
+
+export function listAplusStockPicks(targetSessionDate = null) {
+  if (!getDb()) return [];
+  if (targetSessionDate) {
+    return db.prepare("SELECT * FROM aplus_stock_picks WHERE target_session_date = ? ORDER BY direction, rank_num").all(String(targetSessionDate));
+  }
+  return db.prepare("SELECT * FROM aplus_stock_picks ORDER BY target_session_date DESC, direction, rank_num").all();
+}
+
+export function listAplusTargetDates() {
+  if (!getDb()) return [];
+  return db.prepare("SELECT DISTINCT target_session_date AS date FROM aplus_stock_picks ORDER BY target_session_date DESC").all().map((row) => row.date);
+}
+
+export function countAplusTargetDates() {
+  if (!getDb()) return 0;
+  return db.prepare("SELECT COUNT(DISTINCT target_session_date) AS n FROM aplus_stock_picks").get().n;
+}
+
 /* ---------- stats ---------- */
 
 export function getDbStats() {
@@ -1045,6 +1235,8 @@ export function getDbStats() {
       option_bhavcopy: count("option_bhavcopy"),
       conditional_orders: count("conditional_orders"),
       predictor_paper_trades: count("predictor_paper_trades"),
+      aplus_stocks: count("aplus_stocks"),
+      aplus_stock_picks: count("aplus_stock_picks"),
     },
     legacyImportAt: getMeta("legacy_import_done"),
   };

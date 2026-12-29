@@ -1,0 +1,265 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>A+ Institutional F&amp;O Stocks</title>
+  <style>
+    :root {
+      --bg: #070d16; --card: #0e1726; --card-2: #132033; --text: #f5f7fa; --muted: #a6b3c7;
+      --accent: #ff6a00; --ok: #22c55e; --warn: #f59e0b; --bad: #f87171;
+      --border: rgba(255, 255, 255, 0.11); color-scheme: dark;
+    }
+    body.light {
+      --bg: #f4f6fa; --card: #ffffff; --card-2: #eef2f8; --text: #0f172a; --muted: #52607a;
+      --accent: #e25d00; --ok: #15803d; --warn: #b45309; --bad: #dc2626;
+      --border: rgba(15, 23, 42, 0.12); color-scheme: light;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); line-height: 1.55; padding: 24px 16px 64px; }
+    .wrap { max-width: 1680px; margin: 0 auto; }
+    .topnav { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 16px; }
+    .topnav a { padding: 6px 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--card-2); color: var(--text); font-size: 0.85rem; font-weight: 600; text-decoration: none; }
+    .topnav a:hover { border-color: var(--accent); }
+    .topnav a.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+    header { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; margin-bottom: 16px; padding-bottom: 14px; border-bottom: 1px solid var(--border); }
+    h1 { font-size: 1.4rem; }
+    .sub { color: var(--muted); font-size: 0.9rem; }
+    .actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    button, select { background: var(--card-2); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 7px 12px; font-weight: 600; cursor: pointer; }
+    select { min-width: 240px; }
+    .banner, .score { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 16px 18px; margin-bottom: 16px; }
+    .plan-banner { margin-bottom: 16px; padding: 16px 18px; border-radius: 12px; border: 1px solid rgba(255, 106, 0, 0.55); background: var(--card); }
+    .plan-banner h2 { font-size: 1.15rem; margin-bottom: 10px; }
+    .label { color: var(--muted); font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.06em; }
+    .val { font-size: 1.05rem; font-weight: 700; }
+    .regime { margin-bottom: 16px; padding: 12px 16px; border-radius: 12px; border: 1px solid var(--border); background: var(--card); }
+    .regime.short { border-color: rgba(248, 113, 113, 0.55); }
+    .regime.long { border-color: rgba(34, 197, 94, 0.55); }
+    .section-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10px; align-items: center; margin: 28px 0 14px; }
+    .section-head h2 { font-size: 1.15rem; }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+    @media (max-width: 1200px) { .grid { grid-template-columns: 1fr; } }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; overflow-x: auto; }
+    .card h3 { font-size: 1.02rem; margin-bottom: 10px; }
+    .card.bull h3 { color: var(--ok); }
+    .card.bear h3 { color: var(--bad); }
+    table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; font-size: 0.84rem; }
+    th, td { padding: 8px 6px; text-align: right; border-bottom: 1px solid var(--border); white-space: nowrap; }
+    th { color: var(--muted); font-size: 0.68rem; text-transform: uppercase; letter-spacing: 0.04em; }
+    th:first-child, td:first-child, th:last-child, td:last-child { text-align: left; }
+    td.name { font-weight: 800; }
+    td.name small { display: block; color: var(--muted); font-weight: 400; font-size: 0.72rem; }
+    .up { color: var(--ok); } .down { color: var(--bad); }
+    .err { color: var(--bad); margin-top: 10px; }
+    .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 0.72rem; font-weight: 800; }
+    .badge.won { background: rgba(34, 197, 94, 0.18); color: var(--ok); }
+    .badge.fail { background: rgba(248, 113, 113, 0.18); color: var(--bad); }
+    .badge.skip, .badge.pending { background: rgba(166, 179, 199, 0.16); color: var(--muted); }
+    .badge.active { background: rgba(255, 106, 0, 0.18); color: var(--accent); }
+    .badge.wait { background: rgba(245, 158, 11, 0.16); color: var(--warn); }
+    #validation[hidden] { display: none; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <nav class="topnav">
+      <a href="./">📓 Bias Log</a>
+      <a href="./watch.html">📡 Live Watch</a>
+      <a href="./nifty.html">📈 Nifty Ticker</a>
+      <a href="./support-strikes.html">📊 Support Strikes</a>
+      <a href="./banknifty.html">📈 Bank Nifty Ticker</a>
+      <a href="./sensex.html">📈 Sensex Ticker</a>
+      <a href="./performance.html">📊 Signal Performance</a>
+      <a href="./simulator.html">⏪ Replay Simulator</a>
+      <a href="./predictor.html">🔮 Next-Day Predictor</a>
+      <a href="./options-predictor.html">🎯 Options Predictor</a>
+      <a href="./aplus-stocks.html" class="active">🏆 A+ Stocks</a>
+    </nav>
+    <header>
+      <div>
+        <h1>A+ Institutional F&amp;O Stocks</h1>
+        <p class="sub">The newest watchlist stays on top. Completed sessions roll down into Predicted vs Actual validation.</p>
+      </div>
+      <button id="theme" type="button">🌓 Light</button>
+    </header>
+
+    <section class="plan-banner">
+      <div class="section-head" style="margin:0 0 12px">
+        <h2 id="activeTitle">ACTIVE PLAN: —</h2>
+        <button id="refresh" type="button">Refresh A+ List</button>
+      </div>
+      <div class="banner" style="margin:0">
+        <div><div class="label">Bhavcopy Source Date</div><div class="val" id="source">—</div></div>
+        <div><div class="label">FII Net Futures</div><div class="val" id="fii">—</div></div>
+        <div><div class="label">Universe</div><div class="val" id="universe">—</div></div>
+        <div><div class="label">Session Mode</div><div class="val" id="mode">—</div></div>
+      </div>
+    </section>
+    <section class="regime" id="regime">FII regime loading…</section>
+    <div class="grid">
+      <section class="card bull">
+        <h3>Top 10 A+ Strong Bullish · Watch CE</h3>
+        <table>
+          <thead><tr><th>Rank &amp; Symbol</th><th>Prior Close (% Chg)</th><th>Fut OI Δ%</th><th>CLV %</th><th>FII &amp; Opt OI</th><th>Entry Trigger (&gt; PDH)</th><th>Stop-Loss</th><th>Live Status</th></tr></thead>
+          <tbody id="bull"><tr><td colspan="8">Loading…</td></tr></tbody>
+        </table>
+      </section>
+      <section class="card bear">
+        <h3>Top 10 A+ Strong Bearish · Watch PE</h3>
+        <table>
+          <thead><tr><th>Rank &amp; Symbol</th><th>Prior Close (% Chg)</th><th>Fut OI Δ%</th><th>CLV %</th><th>FII &amp; Opt OI</th><th>Entry Trigger (&lt; PDL)</th><th>Stop-Loss</th><th>Live Status</th></tr></thead>
+          <tbody id="bear"><tr><td colspan="8">Loading…</td></tr></tbody>
+        </table>
+      </section>
+    </div>
+
+    <section id="validation" hidden>
+      <div class="section-head">
+        <h2>Predicted vs Actual Validation</h2>
+        <div class="actions">
+          <select id="audit" aria-label="Completed Session"></select>
+          <button id="backfill" type="button">Backfill 10-Day Audit</button>
+        </div>
+      </div>
+      <section class="score">
+        <div><div class="label">Triggered Setups</div><div class="val" id="triggered">—</div></div>
+        <div><div class="label">Triggered Win Rate %</div><div class="val" id="winrate">—</div></div>
+        <div><div class="label">Avg Peak Move Beyond Trigger</div><div class="val" id="peak">—</div></div>
+        <div><div class="label">False Moves Skipped by PDH/PDL</div><div class="val" id="skipped">—</div></div>
+        <div><div class="label">All-Time Win Rate %</div><div class="val" id="alltime">—</div></div>
+      </section>
+      <div class="grid">
+        <section class="card bull">
+          <h3>Top 10 Bullish · Predicted vs Actual</h3>
+          <table>
+            <thead><tr><th>Symbol</th><th>Predicted Trigger &amp; SL</th><th>Actual Open / High / Low / Close</th><th>Peak Move % Beyond Trigger</th><th>Verdict</th></tr></thead>
+            <tbody id="auditBull"><tr><td colspan="5">Loading…</td></tr></tbody>
+          </table>
+        </section>
+        <section class="card bear">
+          <h3>Top 10 Bearish · Predicted vs Actual</h3>
+          <table>
+            <thead><tr><th>Symbol</th><th>Predicted Trigger &amp; SL</th><th>Actual Open / High / Low / Close</th><th>Peak Move % Beyond Trigger</th><th>Verdict</th></tr></thead>
+            <tbody id="auditBear"><tr><td colspan="5">Loading…</td></tr></tbody>
+          </table>
+        </section>
+      </div>
+    </section>
+    <p class="err" id="error" hidden></p>
+  </div>
+  <script>
+    const THEME_KEY = "obl-aplus-stocks-theme";
+    const $ = (id) => document.getElementById(id);
+    const fmt = (n, d = 2) => (n === null || n === undefined || !Number.isFinite(Number(n)) ? "—" : Number(n).toLocaleString("en-IN", { maximumFractionDigits: d, minimumFractionDigits: d }));
+    const signed = (n, d = 2) => (n === null || n === undefined || !Number.isFinite(Number(n)) ? "—" : `${Number(n) > 0 ? "+" : ""}${fmt(n, d)}`);
+    let auditDate = null;
+    function badgeClass(verdict) {
+      const v = String(verdict || "PENDING");
+      if (v.startsWith("Won")) return "won";
+      if (v.startsWith("Failed") || v.startsWith("SL")) return "fail";
+      if (v.startsWith("Skipped")) return "skip";
+      if (v.startsWith("ACTIVE")) return "active";
+      if (v.startsWith("Waiting") || v === "Watching") return "wait";
+      return "pending";
+    }
+    function activeRows(list) {
+      if (!list.length) return `<tr><td colspan="8">No A+ setups</td></tr>`;
+      return list.map((r) => `<tr>
+        <td class="name">#${r.rank} ${r.symbol}<small>${r.fiiOptBadge || ""} · Score ${fmt(r.aplusScore, 0)}</small></td>
+        <td>₹${fmt(r.close)} <span class="${r.pctChange >= 0 ? "up" : "down"}">${signed(r.pctChange)}%</span></td>
+        <td>${signed(r.oiChangePct)}%</td>
+        <td>${fmt(r.clvPct, 1)}%</td>
+        <td>${r.fiiLabel || "—"}<br>${r.optOiLabel || "—"}</td>
+        <td>₹${fmt(r.entryTrigger)}</td>
+        <td>₹${fmt(r.stopLoss)}</td>
+        <td><span class="badge ${badgeClass(r.liveStatus)}">${r.liveStatus || "Watching"}</span></td>
+      </tr>`).join("");
+    }
+    function auditRows(list) {
+      if (!list.length) return `<tr><td colspan="5">No A+ setups</td></tr>`;
+      return list.map((r) => `<tr>
+        <td class="name">${r.symbol}<small>Rank #${r.rank}</small></td>
+        <td>Trigger ₹${fmt(r.entryTrigger)}<br>SL ₹${fmt(r.stopLoss)}</td>
+        <td>${r.sessionOpen == null ? "—" : `O ₹${fmt(r.sessionOpen)} · H ₹${fmt(r.sessionHigh)} · L ₹${fmt(r.sessionLow)} · C ₹${fmt(r.sessionClose)}`}</td>
+        <td>${r.peakMoveFromTriggerPct == null ? "—" : `${signed(r.peakMoveFromTriggerPct)}%`}</td>
+        <td><span class="badge ${badgeClass(r.verdict)}">${r.verdict || "PENDING"}</span></td>
+      </tr>`).join("");
+    }
+    function render(d) {
+      const plan = d.activePlan || {};
+      $("activeTitle").textContent = `ACTIVE PLAN: ${plan.targetSessionDate || "—"}`;
+      $("source").textContent = plan.sourceDateIst || "—";
+      $("fii").textContent = plan.fiiNetFutures == null ? "—" : `${signed(plan.fiiNetFutures, 0)}${plan.fiiNetChange == null ? "" : ` · Δ ${signed(plan.fiiNetChange, 0)}`}`;
+      $("universe").textContent = plan.universe ?? "—";
+      $("mode").textContent = plan.live ? "Live session" : "Next-session watchlist";
+      const regime = $("regime");
+      regime.className = `regime ${plan.fiiRegimeLabel === "Heavy FII Short" ? "short" : plan.fiiRegimeLabel === "FII Net Long" ? "long" : ""}`;
+      regime.textContent = `${plan.fiiRegimeLabel || "FII Neutral"}${plan.fiiTradeDate ? ` · FII OI ${plan.fiiTradeDate}` : ""}`;
+      $("bull").innerHTML = activeRows(plan.bullishTop10 || []);
+      $("bear").innerHTML = activeRows(plan.bearishTop10 || []);
+
+      const dates = d.completedDates || [];
+      const validation = $("validation");
+      validation.hidden = !dates.length || !d.auditSession;
+      if (validation.hidden) return;
+      const sel = $("audit");
+      sel.innerHTML = dates.map((date) => `<option value="${date}">Completed Session · ${date}</option>`).join("");
+      auditDate = d.selectedAuditDate || dates[0];
+      sel.value = auditDate;
+      const audit = d.auditSession;
+      const s = audit.summary || {};
+      const all = audit.overallSummary || {};
+      $("triggered").textContent = s.triggeredCount ?? "—";
+      $("winrate").textContent = s.triggeredWinRatePct == null ? "—" : `${fmt(s.triggeredWinRatePct, 1)}%`;
+      $("peak").textContent = s.avgPeakGainPct == null ? "—" : `${signed(s.avgPeakGainPct)}%`;
+      $("skipped").textContent = s.skippedCount ?? "—";
+      $("alltime").textContent = all.overallWinRatePct == null ? "—" : `${fmt(all.overallWinRatePct, 1)}% · ${all.totalWins || 0}/${all.totalTriggered || 0}`;
+      $("auditBull").innerHTML = auditRows(audit.bullishTop10 || []);
+      $("auditBear").innerHTML = auditRows(audit.bearishTop10 || []);
+    }
+    async function load({ refresh = false, backfill = false, audit = auditDate } = {}) {
+      $("refresh").disabled = true;
+      if ($("backfill")) $("backfill").disabled = true;
+      $("refresh").textContent = refresh ? "Refreshing…" : "Refresh A+ List";
+      if ($("backfill")) $("backfill").textContent = backfill ? "Backfilling…" : "Backfill 10-Day Audit";
+      try {
+        const params = new URLSearchParams();
+        if (audit) params.set("auditDate", audit);
+        if (refresh) params.set("refresh", "1");
+        if (backfill) params.set("backfill", "1");
+        const qs = params.toString();
+        const res = await fetch(`./aplus-stocks/data${qs ? `?${qs}` : ""}`, { cache: "no-store" });
+        const json = await res.json();
+        if (!res.ok || !json.ok) throw new Error(json.error || "A+ list fetch failed");
+        $("error").hidden = true;
+        render(json);
+      } catch (err) {
+        $("error").hidden = false;
+        $("error").textContent = err.message;
+      } finally {
+        $("refresh").disabled = false;
+        $("refresh").textContent = "Refresh A+ List";
+        if ($("backfill")) {
+          $("backfill").disabled = false;
+          $("backfill").textContent = "Backfill 10-Day Audit";
+        }
+      }
+    }
+    function applyTheme(light) {
+      document.body.classList.toggle("light", light);
+      $("theme").textContent = light ? "🌙 Dark" : "🌓 Light";
+    }
+    $("refresh").addEventListener("click", () => load({ refresh: true }));
+    $("audit").addEventListener("change", () => load({ audit: $("audit").value }));
+    $("backfill").addEventListener("click", () => load({ backfill: true }));
+    $("theme").addEventListener("click", () => {
+      const light = !document.body.classList.contains("light");
+      applyTheme(light);
+      localStorage.setItem(THEME_KEY, light ? "light" : "dark");
+    });
+    applyTheme(localStorage.getItem(THEME_KEY) === "light");
+    load();
+  </script>
+</body>
+</html>

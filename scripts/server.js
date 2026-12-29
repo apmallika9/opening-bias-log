@@ -46,6 +46,7 @@ import { deleteJournal, getDb, getDbStats, listJournal, upsertJournal } from "./
 import { simulateDay } from "./simulate-day.js";
 import { addLadderSseClient, getLadderSnapshot, normalizeIndex, startOptionLadders } from "./option-ladder.js";
 import { addNiftyStrikeSseClient, getNiftyStrikeSnapshot, normalizeSupportIndex, startNiftyStrikes } from "./nifty-strikes.js";
+import { getAplusStocksData } from "./aplus-stocks.js";
 import { predictNextDay } from "./predict-next-day.js";
 import { getOptionsPredictorBacktest, getOptionsPredictorData, normalizeOptionIndex } from "./options-predictor.js";
 import {
@@ -82,6 +83,8 @@ const PAGES = {
   "/support-strikes.html": "support-strikes.html",
   "/nifty-strikes": "support-strikes.html",
   "/nifty-strikes.html": "support-strikes.html",
+  "/aplus-stocks": "aplus-stocks.html",
+  "/aplus-stocks.html": "aplus-stocks.html",
 };
 const PORT = Number(process.env.PORT) || 3000;
 const MAX_BODY_BYTES = 10 * 1024;
@@ -429,6 +432,19 @@ const server = http.createServer(async (req, res) => {
     }
     try {
       send(res, 200, await getOptionsPredictorBacktest({ index, refresh: url.searchParams.get("refresh") === "1" }));
+    } catch (err) {
+      send(res, 503, { ok: false, error: err.message });
+    }
+    return;
+  }
+
+  if (req.method === "GET" && url.pathname === "/aplus-stocks/data") {
+    try {
+      send(res, 200, await getAplusStocksData({
+        auditDate: url.searchParams.get("auditDate"),
+        refresh: url.searchParams.get("refresh") === "1",
+        backfill: url.searchParams.get("backfill") === "1",
+      }));
     } catch (err) {
       send(res, 503, { ok: false, error: err.message });
     }
