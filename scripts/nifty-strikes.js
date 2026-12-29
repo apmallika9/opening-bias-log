@@ -42,9 +42,10 @@ const INDEXES = {
     spotToken: 265,
     exchange: "BFO",
     name: "SENSEX",
-    step: 100,
-    supportLow: 100,
-    supportHigh: 110,
+    step: 500,
+    supportLow: 20,
+    supportHigh: 40,
+    ladderDepth: 3,
   },
 };
 
@@ -98,6 +99,25 @@ export function niftyStrikeLadder(spot, step = 50) {
     pe: uniq([...near, ...otmPe]).sort((a, b) => b - a),
     ce: uniq([...near, ...otmCe]).sort((a, b) => a - b),
   };
+}
+
+export function supportStrikeLadder(spot, cfg = INDEXES.NIFTY) {
+  if (cfg.key !== "SENSEX") return niftyStrikeLadder(spot, cfg.step);
+  const step = cfg.step;
+  const depth = cfg.ladderDepth || 3;
+  const basePe = Math.floor(Number(spot) / step) * step;
+  return {
+    atm: Math.round(Number(spot) / step) * step,
+    pe: Array.from({ length: depth }, (_, i) => basePe - i * step),
+    ce: Array.from({ length: depth }, (_, i) => basePe + (i + 1) * step),
+  };
+}
+
+function ladderNeedsResolve(book, spot) {
+  const next = supportStrikeLadder(spot, book.cfg);
+  const pe = book.state.puts.map((row) => row.strike).join(",");
+  const ce = book.state.calls.map((row) => row.strike).join(",");
+  return pe !== next.pe.join(",") || ce !== next.ce.join(",");
 }
 
 function istParts(date = new Date()) {
@@ -454,7 +474,7 @@ async function resolveStrikes(book, spot) {
   const expiry = nearestExpiry(instruments, cfg.name, today);
   if (!expiry) throw new Error(`No active ${cfg.name} expiry`);
   const contracts = contractsForExpiry(instruments, cfg.name, expiry);
-  const { atm, pe, ce } = niftyStrikeLadder(spot, cfg.step);
+  const { atm, pe, ce } = supportStrikeLadder(spot, cfg);
   const prior = new Map([...state.puts, ...state.calls].map((r) => [r.instrumentToken, r]));
   const find = (strike, type) => contracts.find((r) => Number(r.strike) === strike && r.instrument_type === type) || null;
   const build = (strike, type) => {
@@ -496,7 +516,7 @@ function refreshFromQuote(book) {
     if (!spot) throw new Error(`${cfg.label} spot quote unavailable`);
     setSpot(book, spot, num(spotQuote?.ohlc?.close));
     const needsResolve = !state.resolvedOn || state.resolvedOn !== istDateString()
-      || niftyStrikeLadder(spot, cfg.step).atm !== state.atm;
+      || ladderNeedsResolve(book, spot);
     if (needsResolve) await resolveOnce(book, spot);
     const rows = [...state.puts, ...state.calls].filter((r) => r.tradingsymbol);
     if (rows.length) {
@@ -532,7 +552,7 @@ function onTicks(ticks) {
         setSpot(book, price, num(t.ohlc?.close));
         touched.add(book);
         if (isFreshTick(t)) book.lastTickAt = Date.now();
-        if (book.state.atm !== null && niftyStrikeLadder(price, book.cfg.step).atm !== book.state.atm
+        if (book.state.atm !== null && ladderNeedsResolve(book, price)
           && Date.now() - book.lastResolveAt > MIN_RESOLVE_GAP_MS) {
           resolveOnce(book, price)
             .then(() => {
